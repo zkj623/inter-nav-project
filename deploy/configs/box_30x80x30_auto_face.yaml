@@ -4,7 +4,7 @@ source: registered_box_lidar
 tracking_enabled: true
 tracking:
   max_age_s: 0.38  # Measured capture-to-dispatch ~0.22 s plus a 0.10 s scan interval.
-  stationary_window_s: 2.0  # Accumulate sparse MID-360 returns while standing still.
+  stationary_window_s: 3.0  # Accumulate sparse lid and side returns at the start pose.
   residual_threshold_m: 0.028  # Surface fit tolerance for the field carton.
 window_max_age_s: 0.35  # Map observation only.
 geometry_verified: true  # Registered box dimensions measured in the field.

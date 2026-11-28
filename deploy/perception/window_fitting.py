@@ -244,26 +244,33 @@ def top_side_boxes(points, sources, origin, dimensions, region, config):
     raster = np.zeros((rows, cols), np.uint8)
     raster[y, x] = 1
     kernel = np.ones((3, 3), np.uint8)
-    filled = cv2.morphologyEx(raster, cv2.MORPH_CLOSE, kernel)
-    patches = cv2.morphologyEx(filled, cv2.MORPH_OPEN, kernel)
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(patches)
-    membership = labels[y, x]
+    # A grazing scan can split one lid into strips. The wider closing
+    # proposes a rectangle only. Its raw top and a real side must both fit.
     found = []
-    for label in range(1, count):
-        if stats[label, cv2.CC_STAT_AREA]*step**2 < .45*np.prod(lengths):
-            continue
-        indices = top_ids[membership == label]
-        if len(indices) < minimum:
-            continue
-        xy = np.ascontiguousarray(points[indices, :2], np.float32)
-        center, size, angle = cv2.minAreaRect(xy)
-        if (not xmin <= center[0] <= xmax or not ymin <= center[1] <= ymax
-                or np.any(abs(np.sort(size)[::-1]-lengths) > config['extent_tolerance_m'])):
-            continue
-        angle = math.radians(angle + (90. if size[1] > size[0] else 0.)) % math.pi
-        fit = verify_top_side(points, sources, origin, lengths, height, np.array(center), angle, config)
-        if fit is not None and xmin <= fit.center[0] <= xmax and ymin <= fit.center[1] <= ymax:
-            found.append(fit)
+    for close_cells in ((3, 5) if config.get('any_face_top') else (3,)):
+        filled = cv2.morphologyEx(raster, cv2.MORPH_CLOSE, np.ones((close_cells, close_cells), np.uint8))
+        patches = cv2.morphologyEx(filled, cv2.MORPH_OPEN, kernel)
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(patches)
+        membership = labels[y, x]
+        for label in range(1, count):
+            if stats[label, cv2.CC_STAT_AREA]*step**2 < .45*np.prod(lengths):
+                continue
+            indices = top_ids[membership == label]
+            if len(indices) < minimum:
+                continue
+            xy = np.ascontiguousarray(points[indices, :2], np.float32)
+            center, size, angle = cv2.minAreaRect(xy)
+            if (not xmin <= center[0] <= xmax or not ymin <= center[1] <= ymax
+                    or np.any(abs(np.sort(size)[::-1]-lengths) > config['extent_tolerance_m'])):
+                continue
+            angle = math.radians(angle + (90. if size[1] > size[0] else 0.)) % math.pi
+            fit = verify_top_side(points, sources, origin, lengths, height, np.array(center), angle, config)
+            if fit is None or (close_cells > 3 and fit.surfaces != 'top_and_side'):
+                continue
+            if xmin <= fit.center[0] <= xmax and ymin <= fit.center[1] <= ymax:
+                found.append(fit)
+        if found:
+            break
     return found
 
 

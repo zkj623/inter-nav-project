@@ -144,6 +144,30 @@ def test_native_rectangle_with_only_one_side_requires_a_bounded_top_from_distinc
         assert not find_window_boxes(*data(parts), *field_args)
 
 
+def test_sparse_startup_lid_strips_require_a_measured_side():
+    from deploy.perception.registered_boxes import DEFAULT_TRACKING
+    from deploy.perception.window_fitting import top_side_boxes
+
+    center = np.array([1.04, -1.31])
+    x, y = np.meshgrid(np.linspace(-.4, .4, 81), np.linspace(-.15, .15, 31))
+    xy = np.column_stack((x.ravel(), y.ravel()))
+    xy = xy[abs(xy[:, 0]) > .061]
+    top = np.c_[xy + center, np.full(len(xy), .32)]
+    x, z = np.meshgrid(np.linspace(-.39, .39, 32), np.linspace(.08, .23, 9))
+    side = np.c_[center[0] + x.ravel(), np.full(x.size, center[1] + .15), z.ravel()]
+    args = (np.array([.14, .03, .46]), (.30, .80, .30), (.5, 2.2, -1.7, .8))
+    def fits(points, auto=True):
+        return top_side_boxes(np.tile(points, (2, 1)), np.repeat([0, 1], len(points)), *args,
+                              dict(DEFAULT_TRACKING, use_box_top=True, any_face_top=auto))
+
+    points = np.vstack((top, side))
+    assert not fits(points, auto=False)
+    assert not fits(top)
+    measured, = fits(points)
+    assert measured.surfaces == 'top_and_side'
+    np.testing.assert_allclose(measured.center, center, atol=.02)
+
+
 def fixed_fit(monkeypatch, detect=latest_fit):
     monkeypatch.setattr(module, 'find_window_boxes', detect)
     monkeypatch.setattr(module, 'refit_window_box', lambda *args, **kwargs: detect(*args))
