@@ -120,7 +120,7 @@ def test_active_global_decision_yields_before_selector_or_route(run, monkeypatch
     assert run.tasks.state == 'active' and not run.motion.commands
 
 
-def test_only_matching_stop_and_new_pose_and_lidar_allow_planning(run, monkeypatch):
+def test_mapped_route_needs_matching_stop_and_new_pose_to_plan(run, monkeypatch):
     decisions = count_calls(monkeypatch, run.tasks.engine.selector, 'decide')
     token = run.hold()
     run.feedback('stopped', 'planning_hold:old:global_decision')
@@ -129,11 +129,9 @@ def test_only_matching_stop_and_new_pose_and_lidar_allow_planning(run, monkeypat
 
     run.feedback('stopped', token)
     stopped_at = run.clock[0]
-    for stamps in ({'pose_at': stopped_at}, {'lidar_at': stopped_at}):
-        current = run.sample(**stamps)
-        run.controller.step(current, run.clock[0])
-        assert not decisions and run.motion.arm_count == 1
-    current = run.sample()
+    run.controller.step(run.sample(pose_at=stopped_at), run.clock[0])
+    assert not decisions and run.motion.arm_count == 1
+    current = run.sample(lidar_at=stopped_at-1.)
     run.controller.step(current, run.clock[0])
     assert len(decisions) == 1
     assert run.controller.planning_hold['prepared_at'] is not None
@@ -146,12 +144,10 @@ def test_slow_plan_is_discarded_until_fresh_revalidation_then_same_goal_resumes(
     token = prepare_hold(run)
     prepared_at = run.controller.planning_hold['prepared_at']
     assert len(decisions) == 1 and run.motion.arm_count == 1 and not run.motion.commands
-    for stamps in ({'pose_at': prepared_at}, {'lidar_at': prepared_at}):
-        current = run.sample(**stamps)
-        run.controller.step(current, run.clock[0])
-        assert run.motion.arm_count == 1 and not run.motion.commands
+    run.controller.step(run.sample(pose_at=prepared_at), run.clock[0])
+    assert run.motion.arm_count == 1 and not run.motion.commands
 
-    current = run.sample()
+    current = run.sample(lidar_at=prepared_at-1.)
     run.controller.step(current, run.clock[0])
     assert run.motion.arm_count == 2 and run.controller.planning_hold is None
     assert run.tasks.state == 'active' and run.tasks.engine.goal == goal
@@ -247,6 +243,18 @@ def test_sensor_fault_during_prepared_hold_is_retained_after_feed_recovers(run):
     assert any(e['event'] == 'task_paused' and e['reason'] == error for e in run.session.items)
 
 
+def test_stopped_planning_does_not_use_up_the_box_approach_timeout(run):
+    engine = run.tasks.engine
+    token = run.hold()
+    engine.phase = 'box_approach'
+    engine.sub_started = run.clock[0]-3.
+    run.feedback('stopped', token)
+    stopped = run.clock[0]
+    # Planning is still disarmed after a delay longer than the 80 s approach budget.
+    run.controller._exclude_stopped_approach_time(stopped+85.)
+    assert stopped+85.-engine.sub_started == pytest.approx(3.)
+
+
 @pytest.mark.parametrize('reason', ['command_timeout', 'remote_takeover', 'robot_state_stale_or_unsafe'])
 @pytest.mark.parametrize('prepared', [False, True])
 def test_real_stop_invalidates_hold_and_never_autoarms(run, reason, prepared):
@@ -311,7 +319,7 @@ def test_replacing_active_goal_waits_for_stop_before_new_plan(run, monkeypatch):
     assert run.motion.arm_count == 2 and not run.motion.commands
 
 
-def test_missing_field_scan_keeps_goal_disarmed_then_resumes_on_fresh_scans(run):
+def test_start_and_follow_surveyed_route_with_old_empty_field_scan(run):
     run.controller.operate('o', None, run.sample(), run.clock[0])
     run.feedback('stopped', 'o')
 
@@ -320,24 +328,16 @@ def test_missing_field_scan_keeps_goal_disarmed_then_resumes_on_fresh_scans(run)
         sensors = snapshot.observation['sensors'].copy()
         lidar = sensors['lidar']
         sensors['lidar'] = dict(lidar, pointcloud=lidar['pointcloud'][:0])
-        return replace(snapshot, observation=dict(snapshot.observation, sensors=sensors))
+        return replace(snapshot, lidar_at=old_scan, observation=dict(snapshot.observation, sensors=sensors))
 
+    old_scan = run.clock[0]-5.
     run.controller.operate('navigate', '1,0', empty_scan(), run.clock[0])
-    hold = run.controller.planning_hold
-    assert hold['reason'] == 'waiting_for_field_scan'
-    run.feedback('stopped', hold['token'])
-    run.controller.step(empty_scan(), run.clock[0])
-    assert hold['prepared_at'] is None and run.motion.arm_count == 1
-    for _ in range(2):
-        run.controller.step(run.sample(.1), run.clock[0])
     engine = run.tasks.engine
     assert run.controller.planning_hold is None and run.motion.arm_count == 2
     assert run.tasks.state == 'active' and engine.goal[:2] == (1., 0.)
 
-    # Once armed, a sparse scan requests zero without discarding the route.
-    run.controller.step(empty_scan(), run.clock[0])
-    assert not any(run.motion.commands[-1][0])
-    assert engine.decision['reason'] == 'waiting_for_field_scan'
-    run.controller.step(run.sample(.1), run.clock[0])
+    for _ in range(10):
+        run.controller.step(empty_scan(), run.clock[0])
+    assert any(cmd[0][0] > 0 for cmd in run.motion.commands)
     assert not engine.waiting_for_field_scan and run.tasks.state == 'active'
     assert engine.goal[:2] == (1., 0.) and run.motion.arm_count == 2

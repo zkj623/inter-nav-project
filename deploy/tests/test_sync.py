@@ -3,54 +3,114 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 
 import pytest
 
 from deploy.app.config import REPO
 
 
-def test_code_sync_preserves_device_configuration_and_seeds_missing_files(tmp_path):
-    rsync = shutil.which('rsync')
-    if rsync is None:
+@pytest.fixture
+def sync_workspace(tmp_path):
+    if shutil.which('rsync') is None:
         pytest.skip('rsync is required to exercise deployment sync')
-    source, target, executables = (tmp_path/name for name in ('source', 'robot', 'bin'))
-    for root in (source, target):
-        (root/'deploy/configs').mkdir(parents=True)
+    source, target = tmp_path/'source', tmp_path/'robot'
+    (source/'deploy/configs').mkdir(parents=True)
     (source/'deploy/scripts').mkdir()
     shutil.copyfile(REPO/'deploy/scripts/sync.sh', source/'deploy/scripts/sync.sh')
-    (source/'deploy/run.py').write_text('new code\n')
-    (target/'deploy/run.py').write_text('old code\n')
-    os.utime(target/'deploy/run.py', (1000, 1000))
+    (source/'deploy/run.py').write_text('version = "new"\n')
     (source/'deploy/configs/robot.yaml').write_text('ground_z: 0\n')
     (source/'deploy/configs/interaction.yaml').write_text('tracking_enabled: false\n')
-    measured = 'ground_z: -0.012\ntakeover_button_mask: 4096\n'
-    (target/'deploy/configs/robot.yaml').write_text(measured)
+    (source/'deploy/configs/box_30x80x30_auto_face.yaml').write_text('first_push_face: auto\n')
     subprocess.run(['git', 'init', '-q', str(source)], check=True)
     subprocess.run(['git', '-C', str(source), 'add', '.'], check=True)
     subprocess.run(['git', '-C', str(source), '-c', 'user.name=Sync Test', '-c', 'user.email=test@example.invalid',
                     'commit', '-qm', 'fixture'], check=True)
-    executables.mkdir()
-    wrapper = executables/'rsync'
-    wrapper.write_text('''#!/usr/bin/env python3
-import os, subprocess, sys
-args = sys.argv[1:]
-assert args[-1].startswith('fake:')
-args[-1] = args[-1].split(':', 1)[1]
-raise SystemExit(subprocess.call([os.environ['TEST_RSYNC'], *args]))
-''')
-    wrapper.chmod(0o755)
-    env = {**os.environ, 'PATH': str(executables)+os.pathsep+os.environ['PATH'], 'TEST_RSYNC': rsync}
-    command = ['bash', str(source/'deploy/scripts/sync.sh'), 'fake', str(target)]
-    subprocess.run(command, env=env, check=True, capture_output=True)
-    assert (target/'deploy/run.py').read_text() == 'old code\n'
-    assert not (target/'deploy/configs/interaction.yaml').exists()
-    applied = subprocess.run([*command, '--apply'], env=env, check=True, capture_output=True, text=True)
-    assert '已保留设备版本：\ndeploy/configs/robot.yaml' in applied.stdout
-    assert (target/'deploy/run.py').read_text() == 'new code\n'
+    # Start rsync's real receiver locally, replacing only the SSH transport.
+    transport = tmp_path/'local-rsh'
+    transport.write_text('#!/bin/sh\n[ "$1" = fake ] || exit 1\nshift\nexec "$@"\n')
+    transport.chmod(0o755)
+
+    def sync(*options, check=True):
+        return subprocess.run(['bash', 'scripts/sync.sh', 'fake', str(target), *options], cwd=source/'deploy',
+                              env={**os.environ, 'RSYNC_RSH': str(transport)}, check=check,
+                              capture_output=True, text=True)
+
+    return source, target, sync
+
+
+def test_code_sync_updates_device_configuration_and_seeds_missing_files(sync_workspace):
+    source, target, sync = sync_workspace
+    (target/'deploy/configs').mkdir(parents=True)
+    (target/'deploy/run.py').write_text('version = "old"\n')
+    # Same size and mtime as the new code, e.g. after restoring a checkout.
+    for root in (source, target):
+        os.utime(root/'deploy/run.py', (1000, 1000))
+    def imported_version():
+        return subprocess.check_output([sys.executable, '-c', 'import run; print(run.version)'],
+                                       cwd=target/'deploy', text=True).strip()
+
+    assert imported_version() == 'old'  # Leave an ordinary timestamp-based .pyc.
+    measured = 'ground_z: -0.012\ntakeover_button_mask: 4096\n'
+    (target/'deploy/configs/robot.yaml').write_text(measured)
+    preview = sync()
+    assert 'deploy/run.py' in preview.stdout and 'deploy/configs/robot.yaml' in preview.stdout
     assert (target/'deploy/configs/robot.yaml').read_text() == measured
+    assert (target/'deploy/run.py').read_text() == 'version = "old"\n'
+    assert not (target/'deploy/configs/interaction.yaml').exists()
+    sync('--apply')
+    assert imported_version() == 'new'
+    assert (target/'deploy/configs/robot.yaml').read_bytes() == (source/'deploy/configs/robot.yaml').read_bytes()
     assert (target/'deploy/configs/interaction.yaml').read_text() == 'tracking_enabled: false\n'
     assert json.loads((target/'.deploy-source.json').read_text())['dirty_worktree'] is False
     (source/'deploy/run.py').unlink()
-    subprocess.run([*command, '--apply'], env=env, check=True, capture_output=True)
+    sync('--apply')
     assert json.loads((target/'.deploy-source.json').read_text())['dirty_worktree'] is True
-    assert (target/'deploy/run.py').read_text() == 'new code\n'
+    assert (target/'deploy/run.py').read_text() == 'version = "new"\n'
+
+
+@pytest.mark.parametrize('options', [(), ('--config', 'box_30x80x30_auto_face.yaml')])
+def test_default_and_legacy_commands_update_all_configs(sync_workspace, options):
+    source, target, sync = sync_workspace
+    name = 'box_30x80x30_auto_face.yaml'
+    preset = target/'deploy/configs'/name
+    assert name in sync(*options).stdout
+    assert not target.exists()
+    sync('--apply')
+    preset.write_text('old: true\n')
+    calibration = target/'deploy/configs/robot.yaml'
+    calibration.write_text('ground_z: -0.012\n')
+    (source/'deploy/configs/new_scene.yaml').write_text('first_push: true\n')
+    preview = sync(*options)
+    for filename in (name, 'robot.yaml', 'new_scene.yaml'):
+        assert 'deploy/configs/'+filename in preview.stdout
+    assert preset.read_text() == 'old: true\n'
+    sync('--apply', *options)
+    assert preset.read_bytes() == (source/'deploy/configs'/name).read_bytes()
+    assert calibration.read_bytes() == (source/'deploy/configs/robot.yaml').read_bytes()
+    assert (target/'deploy/configs/new_scene.yaml').read_text() == 'first_push: true\n'
+
+
+def test_invalid_config_stops_before_transfer(sync_workspace):
+    _, target, sync = sync_workspace
+    for name in ('missing.yaml', '../configs/robot.yaml'):
+        assert sync('--apply', '--config', name, check=False).returncode == 2
+        assert not target.exists()
+
+
+def test_receiver_content_mismatch_fails_before_publishing_provenance(sync_workspace, tmp_path, monkeypatch):
+    _, target, sync = sync_workspace
+    transport = tmp_path/'local-rsh'
+    transport.write_text('''#!/bin/sh
+[ "$1" = fake ] || exit 1
+shift
+"$@" || exit $?
+if [ -f "$TEST_RECEIVED_FILE" ]; then
+    echo "unexpected content" > "$TEST_RECEIVED_FILE"
+fi
+''')
+    monkeypatch.setenv('TEST_RECEIVED_FILE', str(target/'deploy/configs/robot.yaml'))
+    result = sync('--apply', check=False)
+    assert result.returncode != 0
+    assert '内容复核失败' in result.stderr and 'deploy/configs/robot.yaml' in result.stderr
+    assert not (target/'.deploy-source.json').exists()

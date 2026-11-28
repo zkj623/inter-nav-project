@@ -37,6 +37,8 @@ class OnlineNavigationMap(LayeredNavigationMap):
         assert self.evidence.observed.shape==self.static_occupied.shape
         self.observed=self.evidence.observed
         self.global_observed=np.zeros_like(self.observed)
+        # A registered field box can establish ground coverage independently of its track.
+        self.confirmed_box_floor=np.zeros_like(self.observed)
         self.floor_height=floor_height;self.detected_boxes={}
         self.stationary_box_ids=set(stationary_box_ids)
         self.visible_box_ids=[];self.scan_count=0
@@ -100,9 +102,7 @@ class OnlineNavigationMap(LayeredNavigationMap):
         new_mask=self._mask(self.current_boxes)
         vacated=self.tracked_occupied & ~new_mask
         if vacated.any():
-            # Drop the old box evidence so a new hit here can register immediately.
-            self.evidence.log_odds[vacated]=0.
-            self.local_hits[vacated]=False;self.hit_time[vacated]=-np.inf
+            self.clear_vacated_box_evidence(vacated)
             if self.stationary_box_ids:
                 # A revised footprint of the same stationary box is still observed.
                 # Where old footprints overlap, a potentially moving owner wins.
@@ -110,8 +110,8 @@ class OnlineNavigationMap(LayeredNavigationMap):
                         or b.id not in self.detected_boxes]
                 vacated &= self._mask(moving)
             if vacated.any():
-                # A real move can expose hidden space. Require fresh sensor evidence.
-                self.observed[vacated]=False
+                # A move exposes unknown space only where the floor was never established.
+                self.observed[vacated]=self.confirmed_box_floor[vacated]
                 self.vacated_time[vacated]=self.now
                 self.events.append({'event':'visible_box_moved','time_s':self.now,
                     'visible_ids':self.visible_box_ids,'vacated_cells':int(vacated.sum())})
@@ -141,6 +141,18 @@ class OnlineNavigationMap(LayeredNavigationMap):
         if force or self.now-self.last_global>=self.global_period-1e-8:self.refresh_global(reason='initial_scan' if force else 'periodic')
         self._bind_local()
         return True
+
+    def clear_vacated_box_evidence(self, cells, *, preserve_obstacles=False):
+        # Once ground is established, independent obstacle evidence on it must
+        # survive retiring a box until ordinary sensor updates clear it.
+        occupied = self.local_hits | self.stable_obstacles | self.evidence.occupied_mask()
+        if not preserve_obstacles:
+            occupied &= self.confirmed_box_floor
+        clear = cells & ~occupied
+        self.evidence.log_odds[clear] = 0.
+        self.local_hits[clear] = False
+        self.hit_time[clear] = -np.inf
+        return clear
 
     def ingest_scan_masks(self,hit,free):
         """Fuse one actual scan, preserving unknown cells outside its rays."""

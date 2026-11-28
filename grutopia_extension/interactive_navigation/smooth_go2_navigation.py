@@ -271,6 +271,12 @@ class SmoothExplorationTracker(ExplorationPathTracker):
                 staging_command,stage_state=result;state.update(stage_state)
                 if self.limiter.staging.failed:
                     self.limiter.staging=None;state['blocked_ticks']=100
+        if state.get('measured_turn_shift'):
+            # The field controller has already slewed and checked this pure
+            # translation. Keep the same command through the stop handoff.
+            self.limiter.accept(staging_command, now)
+            return {'move_by_speed': staging_command.tolist()}, {
+                **state, 'controller': 'measured_turn_shift', 'applied_command': staging_command.tolist()}
         if state.get('measured_pose_pivot'):
             # The continuous check authorizes only rotation at the measured
             # base pose. Include residual motion and the slewed yaw command.

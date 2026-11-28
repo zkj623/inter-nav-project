@@ -25,8 +25,7 @@ def configure(config, payload, directory, *, registry_path=None):
     for name in ('tracking_enabled', 'geometry_verified', 'first_push'):
         if type(result[name]) is not bool:
             raise ValueError(f'interaction.{name} must be boolean')
-    # sync.sh preserves existing device presets, including the field file
-    # shipped before it had an explicit face. An explicit null still opts out.
+    # Older field presets predate the explicit face. An explicit null still opts out.
     if (result['first_push'] and 'first_push_face' not in payload and registry_path is not None
             and Path(registry_path).name == 'box_30x80x30.yaml'):
         result['first_push_face'] = 'upper_short_end'
@@ -106,7 +105,7 @@ def configure(config, payload, directory, *, registry_path=None):
         if result['first_push_face'] is not None:
             speed = result['timed_push_speed_mps']
             if speed is None:
-                # sync.sh preserves the existing Orin copy of the shipped field preset.
+                # Older field presets can also omit the timed push speed.
                 field_preset = registry_path is not None and Path(registry_path).name == 'box_30x80x30.yaml'
                 speed = min(.50, planner_limits['max_vx'], control['max_vx']) if field_preset else profile.push_max_mps
             if type(speed) not in (float, int) or not 0. < speed <= min(.50, planner_limits['max_vx'], control['max_vx']):

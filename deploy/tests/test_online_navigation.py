@@ -1,5 +1,6 @@
 """Sensor/SDK boundary tests; shared algorithm tests live under tests/."""
 import sys
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -158,6 +159,92 @@ def test_exterior_scan_without_any_interior_ray_cannot_start_motion():
     assert engine.status == 'running' and engine.result is None and engine.goal == (4., 0.)
 
 
+@pytest.mark.parametrize('box_xy', [None, (1.23, -1.28), (1.5, 0.)],
+                         ids=['no_box_yet', 'box_off_route', 'detour_around_box'])
+def test_auto_face_reaches_goal_on_observed_route_without_contact(box_xy):
+    from deploy.app.config import ROOT
+    from grutopia_extension.interactive_navigation.mapping import AStarMapPlanner
+
+    cfg = load(interaction_path=ROOT/'configs/box_30x80x30_auto_face.yaml')
+    engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
+    engine.set_goal((4., 0.), 0.)
+    layers = engine.layers
+    layers.observed[layers.interior] = True
+    layers.refresh_global(reason='surveyed_room')
+    layers._bind_local()
+    boxes, points = [], [[.6, 0., .01]]
+    if box_xy is not None:
+        dims = (.8, .3, .3)
+        boxes = [BoxState('box-1', box_xy, dims, local_dimensions=dims,
+                          orientation=(1., 0., 0., 0.), center_z=.15)]
+        points = [(box_xy[0]-.4, box_xy[1]+dy, .18) for dy in (-.06, 0., .06)]
+
+    engine.update(observation(points=points), 1., boxes)
+    assert bool(engine.trial_targets) == bool(boxes)
+    assert engine.phase == 'navigate' and engine.endpoint == (4., 0.)
+    assert engine.decision['reason'] == 'observed_goal_route'
+    with layers.global_planning() as mapped_boxes:
+        blocked = engine.planner.blocked(mapped_boxes)
+        cells = [engine.planner.cell(xy) for xy in [(0., 0.), *engine.path]]
+        assert all(AStarMapPlanner.segment_clear(a, b, blocked) for a, b in zip(cells, cells[1:]))
+
+    for step in range(1, 12):
+        engine.update(observation(step, position=(4., 0., .4), points=points), 1.+step*.1, boxes)
+        if engine.result:
+            break
+    assert engine.result and engine.result['reason'] == 'goal_reached_and_stopped'
+    assert not engine.trial_used and not engine.result['skill_reports']
+
+
+def test_horizontal_carton_opens_the_lower_goal_after_reaching_the_upper_goal():
+    from deploy.app.config import ROOT
+    from deploy.interaction.first_push import SHORT_END_PUSH_DISTANCE_M
+
+    cfg = load(interaction_path=ROOT/'configs/box_30x80x30_auto_face.yaml')
+    engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
+    layers, planner = engine.layers, engine.planner
+    layers.observed[layers.interior] = True
+    # The right-hand divider and the lower stub leave an entrance beside the carton.
+    divider_row, tip_column = planner.cell((1.95, -.65))
+    stub_row = planner.cell((1.95, -1.55))[0]
+    layers.evidence.static_occupied[divider_row, tip_column:] = True
+    layers.evidence.static_occupied[:stub_row+1, tip_column] = True
+    layers._latest_static[:] = layers.evidence.static_occupied
+    layers.refresh_global(reason='surveyed_doorway')
+    layers._bind_local()
+    dims = (.80, .30, .30)
+    box = BoxState('box-1', (1.38, -1.14), dims, local_dimensions=dims,
+                   orientation=(1., 0., 0., 0.), center_z=.15)
+    points = [(.98, -1.14+dy, .18) for dy in (-.06, 0., .06)]
+
+    engine.set_goal((4., 0.), 0.)
+    engine.update(observation(points=points), 1., [box])
+    assert engine.decision['reason'] == 'observed_goal_route'
+    stopped = (3.78, 0., .4)
+    nearby_floor = [(4.1, .1, .03)]
+    for step in range(1, 12):
+        scan = observation(step, position=stopped, points=nearby_floor)
+        scan['sensors']['lidar']['position'] = np.array(stopped)
+        engine.update(scan, 1.+step*.1)
+        if engine.result:
+            break
+    assert engine.result and engine.result['success'] and not engine.trial_used
+
+    engine.set_goal((4., -1.5), 3.)
+    scan['sensors']['lidar']['physics_step'] += 1
+    engine.update(scan, 3.1)
+    plan = engine.box_approach
+    assert plan and engine.decision['reason'] == 'automatic_face_approach'
+    np.testing.assert_allclose(plan.direction, (0., -1.))
+    assert plan.push_distance == pytest.approx(SHORT_END_PUSH_DISTANCE_M)
+    assert plan.approach_xy[1] > box.xy[1]
+    parked = replace(box, xy=plan.destination_xy)
+    stop_xy = np.asarray(parked.xy) - np.asarray(plan.direction)*(dims[1]/2 + engine.contact_profile.nose_offset_m)
+    with layers.global_planning() as boxes:
+        assert not planner.path(stopped[:2], engine.goal, boxes)
+        assert planner.path(stop_xy, engine.goal, [parked])
+
+
 def test_post_push_goal_settles_across_sparse_field_scans():
     from deploy.app.config import ROOT
 
@@ -179,11 +266,13 @@ def test_post_push_goal_settles_across_sparse_field_scans():
         obs = observation(i, position=(3.77, -.055, .36), velocity=(.12 if i == 3 else 0., 0., 0.), points=points)
         obs['sensors']['lidar']['position'] = np.array([3.8, -.055, .45])
         command = engine.update(obs, (i+1)*.11, ())
-        if i < 8:
+        if i <= 6:
             assert engine.status == 'running' and engine.goal == (4., 0.)
             if not usable:
                 np.testing.assert_array_equal(command, np.zeros(3))
-                assert engine.decision['reason'] == 'waiting_for_field_scan'
+                assert not engine.waiting_for_field_scan
+        if engine.result is not None:
+            break
     assert engine.result['reason'] == 'goal_reached_and_stopped'
     assert not engine.interaction_command
 

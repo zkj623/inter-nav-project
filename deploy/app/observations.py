@@ -5,11 +5,9 @@ one detached observation/evidence pair. Reset is a generation request, so an
 in-flight fit can never restore evidence from the preceding task. No map, skill
 or motion writer is touched here.
 
-Each LiDAR frame is processed when the driver stores it (``wait_frame``), not
-on a fixed poll. Commands expire at ``lidar_at + max_data_age_s``; a 10 Hz poll
-against the 15.4 Hz Go2 cloud added up to one cloud period of age before
-planning even began. The raw record keeps an average ``hz`` cadence, and the
-consumer paces its own decisions with ``wait_next(not_before=...)``.
+LiDAR arrivals wake acquisition. On a cloud gap, the periodic read can still
+carry newer measured odometry with the original scan timestamp. The raw
+record keeps an average ``hz`` cadence.
 """
 from copy import deepcopy
 import json

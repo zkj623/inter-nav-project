@@ -94,10 +94,15 @@ def face_turn_profile(profile, navigation_yaw_limit):
 def trial_sweep_clear(planner, tracked, direction, boxes, free, profile, push_distance=TRIAL_DISTANCE_M,
                       *, speed=None):
     """Check just this face on the current map, including a short push and braking."""
-    box = RegisteredFacePlanner.oriented_box(tracked)
-    direction = np.asarray(direction)
     speed = profile.push_max_mps if speed is None else speed
     distance = push_distance + profile.stopping_distance(speed, pushing=True, command_speed=speed)
+    return box_stroke_clear(planner, tracked, direction, boxes, free, profile, distance)
+
+
+def box_stroke_clear(planner, tracked, direction, boxes, free, profile, distance):
+    """Check the padded box footprint along the given displacement."""
+    box = RegisteredFacePlanner.oriented_box(tracked)
+    direction = np.asarray(direction)
     # The measured box can turn a few degrees within the fit uncertainty
     # while the chosen world direction stays fixed. Cover both local axes.
     yaw = math.radians(box.yaw)
@@ -255,11 +260,10 @@ class RegisteredFacePlanner(SidePushPlanner):
                     if box.dimensions[axis] <= box.dimensions[1-axis] or -direction[1] <= abs(direction[0]):
                         continue
                 elif auto_push_speed is not None:
-                    if not super().side_parking_allowed(box, destination, direction):
+                    if not box_stroke_clear(self, box, direction, boxes, free, profile, distance):
                         continue
-                    if not trial_sweep_clear(self, box, direction, boxes, free, profile, distance, speed=auto_push_speed):
-                        continue
-                    # Replan around the parked box from the Go2's predicted stop at the face.
+                    # A bend can shift the usable passage away from its original centerline.
+                    # Check the route from the actual push side with the carton at its destination.
                     stopped_xy = destination - direction*(extent + profile.nose_offset_m)
                     for route_planner in route_planners:
                         remaining_cost = route_planner.remaining_push_cost(

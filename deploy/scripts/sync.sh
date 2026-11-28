@@ -1,40 +1,60 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# -lt 2 || $# -gt 3 ]]; then
-    echo 'Usage: bash deploy/scripts/sync.sh user@robot /absolute/project/path [--apply]' >&2
+usage() {
+    echo 'Usage: bash deploy/scripts/sync.sh HOST /absolute/project/path [--apply]' >&2
     exit 2
-fi
+}
+[[ $# -ge 2 ]] || usage
 remote_host="$1"
 remote_path="$2"
+shift 2
 if [[ ! "$remote_host" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$ || ! "$remote_path" =~ ^/[a-zA-Z0-9_./-]+$ ]]; then
     echo 'Use an SSH host and absolute path without spaces or shell characters.' >&2
     exit 2
 fi
-if [[ $# == 3 && "$3" != '--apply' ]]; then
-    echo 'Only --apply is accepted as the third argument.' >&2
-    exit 2
-fi
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-options=(-az --itemize-changes --exclude=.git/ --exclude=.venv-deploy/ --exclude=__pycache__/)
-if [[ $# == 2 ]]; then
+apply=false
+while (( $# )); do
+    case "$1" in
+        --apply) apply=true ;;
+        --config)
+            # Older README commands name a preset. They now sync the whole project too.
+            [[ $# -ge 2 ]] || usage
+            shift
+            if [[ ! "$1" =~ ^[[:alnum:]_][[:alnum:]_.-]*\.ya?ml$ || ! -f "$repo_dir/deploy/configs/$1" ]]; then
+                echo "找不到要同步的配置，请填写 deploy/configs 下的 YAML 文件名：$1" >&2
+                exit 2
+            fi
+            ;;
+        *) usage ;;
+    esac
+    shift
+done
+
+export RSYNC_RSH="${RSYNC_RSH:-ssh -o ConnectTimeout=5}"
+destination="$remote_host:$remote_path/"
+# A transferred Python module should get a fresh device mtime. Restoring its
+# old timestamp can leave a same-size, timestamp-based .pyc valid on restart.
+options=(-acz --no-times --delay-updates --itemize-changes)
+list_options=(--ignore-missing-args --from0 --exclude=.git/ --exclude=.venv-deploy/ --exclude=__pycache__/)
+if [[ "$apply" == false ]]; then
     options+=(--dry-run)
-    echo 'Preview only. Stop the robot task before applying an update.'
+    echo "预览同步到 $destination"
 fi
-manifest="$(mktemp)"
-config_manifest="$(mktemp)"
-source_info="$(mktemp)"
-trap 'rm -f "$manifest" "$config_manifest" "$source_info"' EXIT
-# Include new nonignored deployment files as well as tracked code. No --delete.
-git -C "$repo_dir" ls-files -co --exclude-standard -z -- . ':!deploy/configs' > "$manifest"
-git -C "$repo_dir" ls-files -co --exclude-standard -z -- deploy/configs > "$config_manifest"
+work_dir="$(mktemp -d)"
+trap 'rm -rf -- "$work_dir"' EXIT
+manifest="$work_dir/files"
+source_info="$work_dir/.deploy-source.json"
+# Transfer and verify the same list, including all project configurations.
+git -C "$repo_dir" ls-files -co --exclude-standard -z > "$manifest"
 # A working-tree cleanup can remove tracked files before the next commit.
-rsync "${options[@]}" --ignore-missing-args --from0 --files-from="$manifest" "$repo_dir/" "$remote_host:$remote_path/"
-# Seed missing configuration files only. Existing calibration/acceptance stays
-# device-owned; a code update must never overwrite it with repository defaults.
-rsync "${options[@]}" --ignore-existing --ignore-missing-args --from0 --files-from="$config_manifest" "$repo_dir/" "$remote_host:$remote_path/"
-different=$(rsync -rcn --existing --out-format='%n' --ignore-missing-args --from0 --files-from="$config_manifest" "$repo_dir/" "$remote_host:$remote_path/")
-if [[ -n "$different" ]]; then
-    printf '以下配置在设备上已有不同内容，已保留设备版本：\n%s\n' "$different"
+rsync "${options[@]}" "${list_options[@]}" --files-from="$manifest" "$repo_dir/" "$destination"
+if [[ "$apply" == true ]]; then
+    different=$(rsync -cln --out-format='%n' "${list_options[@]}" --files-from="$manifest" "$repo_dir/" "$destination")
+    if [[ -n "$different" ]]; then
+        printf '内容复核失败，请重新同步以下文件：\n%s\n' "$different" >&2
+        exit 1
+    fi
 fi
 
 python3 - "$repo_dir" "$source_info" <<'META'
@@ -47,4 +67,9 @@ commit = subprocess.check_output(['git', '-C', repo, 'rev-parse', 'HEAD'], text=
 dirty = bool(subprocess.check_output(['git', '-C', repo, 'status', '--porcelain'], text=True).strip())
 Path(output).write_text(json.dumps({'source_commit': commit, 'dirty_worktree': dirty}, indent=2))
 META
-rsync "${options[@]}" "$source_info" "$remote_host:$remote_path/.deploy-source.json"
+rsync "${options[@]}" "$source_info" "$destination"
+if [[ "$apply" == true ]]; then
+    echo "同步完成，已按内容复核全部项目文件。目标为 $destination"
+else
+    echo '预览完成。执行同一命令并加上 --apply 即可同步。'
+fi

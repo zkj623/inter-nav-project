@@ -635,7 +635,7 @@ def test_first_push_dispatch_review_and_same_goal_replan():
                           (True, None, 'upper_short_end'), (True, 4.8, 'upper_short_end'),
                           (True, 6.7, 'upper_short_end'), (True, 4.8, 'auto'), (True, 4.8, 'auto_retry')],
                          ids=['visible_face', 'remembered_face', 'imperfect_contact_pose', 'upper_short_end',
-                              'lid_only', 'lid_only_settled_at_6_7_deg', 'auto_long_face', 'auto_wait_after_only_clear_side_vetoed'])
+                              'lid_only', 'lid_only_settled_at_6_7_deg', 'auto_long_face', 'auto_reselect_after_boundary_veto'])
 def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory, initial_error_deg, face_mode, monkeypatch):
     from deploy.app.config import ROOT, load
     from deploy.interaction.config import tracking_config
@@ -675,6 +675,9 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
     layers = engine.layers
     layers.observed[layers.interior] = True
     layers.evidence.log_odds[layers.interior] = -4.
+    if engine.auto_face:
+        # The survey covers the approach. The far side is observed after the push.
+        layers.observed[:, engine.planner.cell((3., 0.))[1]:] = False
     layers.refresh_global(reason='surveyed_room')
     layers._bind_local()
     evidence = engine.contact_collision.evidence
@@ -794,9 +797,11 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
                     np.testing.assert_array_equal(velocity, np.zeros(3))
                     assert engine.phase == 'decide' and engine.skill is None
                     assert engine.events[-1]['reason'] == 'robot_push_outside_world_boundary'
-                if engine.decision.get('reason') == 'no_reachable_push_face':
-                    # This room's other three pushes cannot open the route to (4, 0).
-                    assert engine.box_approach is None and engine.goal[:2] == (4., 0.)
+                if engine.box_approach is not None:
+                    alternate = engine.box_approach
+                    assert engine.goal[:2] == (4., 0.) and alternate.box_id == pinned.box_id
+                    assert np.dot(alternate.direction, pinned.direction) < .1
+                    assert alternate.remaining_route_m > 0 and alternate.approach_path
                     np.testing.assert_array_equal(velocity, np.zeros(3))
                     return
             if timed and return_target is None and engine.phase == 'timed_push':
@@ -893,6 +898,7 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
                     (stop_at, dict(op='stop', reason='interaction_completed'))]
         if timed:
             nav_start = now + .12
+            layers.observed[layers.interior] = True
             sequence.append((nav_start, dict(op='arm')))
             lidar = obs['sensors']['lidar']
             nav_pose, nav_yaw = engine.position.copy(), engine.heading

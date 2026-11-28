@@ -46,6 +46,7 @@ class NavigationController:
         self.last_expires_at = None
         self.last_contact_source_deadline = None
         self.last_control_lidar_at = None
+        self.last_control_pose_at = None
         self.last_decision_cost = 0.
         self.pending_operation = None
         self.fresh_cycle_required = False
@@ -72,6 +73,19 @@ class NavigationController:
         self.last_expires_at = None
         self.last_contact_source_deadline = None
         self.last_control_lidar_at = None
+        self.last_control_pose_at = None
+
+    def _control_stamp(self, snapshot):
+        if self.tasks.engine.mapped_route_control:
+            return snapshot.pose_at
+        return min(snapshot.lidar_at, snapshot.pose_at)
+
+    def _exclude_stopped_approach_time(self, now):
+        hold, engine = self.planning_hold, self.tasks.engine
+        if hold['stopped_at'] is not None and engine.phase == 'box_approach' and engine.sub_started is not None:
+            start = max(hold.get('approach_clock_at', hold['stopped_at']), hold['stopped_at'], engine.sub_started)
+            engine.sub_started += max(0., now - start)
+        hold['approach_clock_at'] = now
 
     def _contact_observation_stop(self, reason):
         if (reason != 'interaction_observation_expired' or self.tasks.state != 'active'
@@ -171,7 +185,7 @@ class NavigationController:
                 raise ValueError('等待有效定位和点云')
             check_task_inputs(self.robot, snapshot)
             check_observation(snapshot, now, self.robot, self.control,
-                              self.navigation['mapping'], camera=False)
+                              self.navigation['mapping'], camera=False, mapped_route=self.tasks.engine.layers.has_mapped_floor)
             if snapshot.observation['position'][2] < self.navigation['safe_base_height']:
                 raise ValueError('机器人机身高度不足')
             if key == 'navigate':
@@ -239,9 +253,7 @@ class NavigationController:
         hold = self.planning_hold
         if hold['stopped_at'] is None or self.motion.state != 'stopped':
             return
-        # Both pose and LiDAR must be captured after this physical stop. An
-        # old-but-within-max-age scan must not authorize an automatic restart.
-        if min(snapshot.pose_at, snapshot.lidar_at) <= hold['stopped_at']:
+        if self._control_stamp(snapshot) <= hold['stopped_at']:
             return
         if self.pending_operation is not None:
             key, value = self.pending_operation
@@ -293,7 +305,7 @@ class NavigationController:
         hold = self.planning_hold
         if hold is None or hold['prepared_at'] is None:
             return False
-        if min(snapshot.pose_at, snapshot.lidar_at) <= hold['prepared_at']:
+        if self._control_stamp(snapshot) <= hold['prepared_at']:
             return True
         if snapshot.observation['position'][2] < self.navigation['safe_base_height']:
             raise ValueError('机器人机身高度不足，不能恢复导航')
@@ -319,7 +331,7 @@ class NavigationController:
         # The source timestamps, not a nominal 100 ms tick budget, determine
         # whether this preparation remains valid. An expired result still
         # requires another fresh observation while the writer stays disarmed.
-        remaining = min(snapshot.pose_at, snapshot.lidar_at)+self.robot['max_data_age_s']-finished
+        remaining = self._control_stamp(snapshot)+self.robot['max_data_age_s']-finished
         interaction = self.tasks.engine.execution.active
         if remaining <= 0 or (interaction and (finished-started > 1/self.navigation['tick_hz']
                                                or remaining < 1/self.navigation['tick_hz']+.05)):
@@ -332,6 +344,7 @@ class NavigationController:
             self.tasks.pause()
             return True
         self.tasks.activate_prepared(time.monotonic())
+        self._exclude_stopped_approach_time(time.monotonic())
         self.fresh_cycle_required = True
         self._clear_hold()
         self.task_error = None
@@ -376,7 +389,7 @@ class NavigationController:
         try:
             if snapshot.geometry_calibrated:
                 check_observation(snapshot, now, self.robot, self.control,
-                                  self.navigation['mapping'], camera=False)
+                                  self.navigation['mapping'], camera=False, mapped_route=self.tasks.engine.mapped_route_control)
             else:
                 snapshot.require_fresh(now, self.robot['max_data_age_s'])
             if (self.tasks.state == 'active' or self.planning_hold is not None) and snapshot.observation['position'][2] < self.navigation['fall_height']:
@@ -385,6 +398,7 @@ class NavigationController:
                 # Physical stopping can outlast the target geometry lease.
                 # Continue observing fresh scans while disarmed; never keep a
                 # target alive by retimestamping its old pose or stepping the skill.
+                self._exclude_stopped_approach_time(now)
                 self.tasks.observe_only(snapshot, now)
                 self._record_perception()
                 if self.planning_hold['reason'] != 'first_push_wait_scan':
@@ -412,10 +426,12 @@ class NavigationController:
                             return self.task_error
                         self._hold('control_budget')
                         return self.task_error
-            if (self.tasks.state == 'active' and self.motion and snapshot.lidar_at == self.last_control_lidar_at
+            repeated = (self.last_control_pose_at is not None and snapshot.pose_at <= self.last_control_pose_at
+                        if self.tasks.engine.mapped_route_control
+                        else snapshot.lidar_at == self.last_control_lidar_at)
+            if (self.tasks.state == 'active' and self.motion and repeated
                     and (self.last_expires_at is None or not self.tasks.engine.execution.active)):
-                # This sweep was used to arm or already supplied a navigation
-                # velocity. A timeout republication cannot renew its validity.
+                # Repackaging the same feedback cannot renew a command.
                 return self.task_error
             previous_state = self.tasks.state
             decision_started = time.monotonic()
@@ -462,9 +478,7 @@ class NavigationController:
                 self._hold('first_push_wait_scan' if engine.phase == 'first_push_wait_scan' else 'interaction_completed')
                 return self.task_error
             if velocity is not None and self.motion and self.tasks.state == 'active':
-                expires = min(now+self.control['command_ttl_s'],
-                              snapshot.pose_at+self.robot['max_data_age_s'],
-                              snapshot.lidar_at+self.robot['max_data_age_s'])
+                expires = min(now+self.control['command_ttl_s'], self._control_stamp(snapshot)+self.robot['max_data_age_s'])
                 interaction = engine.interaction_command if engine is not None else None
                 if interaction is not None:
                     expires = min(expires, interaction['source_expires_at'], interaction['deadline'])
@@ -503,6 +517,7 @@ class NavigationController:
                     if interaction and engine.first_push and interaction['phase'] in ('engage', 'push')
                     and interaction['source_expires_at'] < interaction['deadline'] else None)
                 self.last_control_lidar_at = snapshot.lidar_at
+                self.last_control_pose_at = snapshot.pose_at
                 submitted_at = time.monotonic()
                 self.session.event('command_requested', generated_at=now, expires_at=expires,
                                    velocity=velocity, decision_duration_s=decision_duration,

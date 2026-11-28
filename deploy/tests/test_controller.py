@@ -150,7 +150,7 @@ def test_worker_stop_feedback_pauses_task_and_does_not_auto_resume(control):
     assert not controller.motion.commands
 
 
-def test_command_expires_with_oldest_required_observation(control):
+def test_mapped_route_command_expires_with_odometry(control):
     controller, snapshot, _ = control
     snapshot = replace(snapshot, pose_at=snapshot.captured_at-.2, lidar_at=snapshot.captured_at-.3)
     controller.operate('navigate', '1,0', snapshot, snapshot.captured_at)
@@ -158,7 +158,7 @@ def test_command_expires_with_oldest_required_observation(control):
     assert controller.motion.commands
     _, generated, expires = controller.motion.commands[-1]
     assert generated == snapshot.captured_at
-    assert expires == pytest.approx(snapshot.lidar_at+controller.robot['max_data_age_s'])
+    assert expires == pytest.approx(snapshot.pose_at+controller.robot['max_data_age_s'])
 
 
 @pytest.mark.parametrize('decision_duration,sensor_age', [(.25, 0.), (.35, 0.), (.45, 0.), (.15, .30)])
@@ -432,15 +432,16 @@ def test_republished_scan_cannot_advance_ordinary_motion_or_renew_its_deadline(c
     assert controller.step(duplicate, original_expiry) == 'control_deadline_missed'
 
 
-def test_first_velocity_after_arming_waits_for_a_distinct_mid360_sweep(control):
+def test_first_mapped_velocity_after_arming_needs_new_pose_on_the_same_sweep(control):
     controller, sample, _ = control
     controller.operate('navigate', '1,0', sample, sample.captured_at)
     controller.last_control_lidar_at = sample.lidar_at
+    controller.last_control_pose_at = sample.pose_at
     repeated = replace(sample, sequence=sample.sequence+1, captured_at=sample.captured_at+.02)
     controller.step(repeated, repeated.captured_at)
     assert controller.last_expires_at is None and not controller.motion.commands
     new_stamp = sample.captured_at+.1
-    fresh = replace(sample, sequence=sample.sequence+2, captured_at=new_stamp, pose_at=new_stamp, lidar_at=new_stamp)
+    fresh = replace(sample, sequence=sample.sequence+2, captured_at=new_stamp, pose_at=new_stamp)
     controller.step(fresh, fresh.captured_at)
     assert len(controller.motion.commands) == 1
 

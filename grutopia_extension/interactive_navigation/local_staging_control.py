@@ -176,14 +176,39 @@ class LocalStagingControl:
         self.direct_pivot = (check is not None
             and not turn_placement_clear(planner, boxes, self.origin, heading, self.goal_heading, .025)
             and check(planner, boxes, self.origin, heading, self.goal_heading))
+        self.pivot_heading = None
+        self.pivot_shift = None
+        # Near an edge the shortest arc can sweep the nose into an obstacle
+        # while a turn in the other direction reaches the same heading.
+        if check is not None and not self.direct_pivot:
+            sweep = self.goal_heading - heading
+            other_end = self.goal_heading - math.copysign(2*math.pi, sweep)
+            if (abs(sweep) > math.pi/2 and not check(planner, boxes, self.origin, heading, self.goal_heading)
+                    and check(planner, boxes, self.origin, heading, other_end)):
+                self.direct_pivot = True
+                self.goal_heading = other_end
+                self.pivot_heading = heading
+        find_shift = getattr(planner, 'find_measured_pivot_shift', None)
+        needs_shift = (find_shift is not None and not self.direct_pivot
+                       and not check(planner, boxes, self.origin, heading, self.goal_heading))
+        if needs_shift:
+            self.pivot_shift = find_shift(planner, boxes, self.origin, heading, self.goal_heading)
         if self.direct_pivot:
             self.selector.stage_margin = .025
             self.target = self.origin.copy()
+        elif needs_shift:
+            self.selector.stage_margin = .025
+            self.target = self.pivot_shift.target if self.pivot_shift is not None else None
         else:
             self.target=self.selector._select_stage(planner,boxes,self.origin,heading,require_stepping_arc=True,require_stable_placement=True)
         self.escape_plan=None
         if self.target is None:
             self.escape_plan=prepare_turn_plan(planner,boxes,self.origin,heading,self.goal_heading)
+            if needs_shift and self.escape_plan is not None:
+                # A pocket may first need a partial turn before the translation.
+                self.direct_pivot = check(planner, boxes, self.origin, heading, self.escape_plan['prepared_heading'])
+                if not self.direct_pivot:
+                    self.escape_plan = None
             if self.escape_plan is not None:
                 self.goal_heading=self.escape_plan['prepared_heading']
                 self.selector=LocalTurnManeuver(self.goal_heading)
@@ -202,6 +227,16 @@ class LocalStagingControl:
 
     def _finish_preparation(self,position,heading,planner,boxes):
         plan=self.escape_plan;goal=heading+wrap(plan['goal_heading']-heading)
+        if self.direct_pivot:
+            self.pivot_shift = planner.find_measured_pivot_shift(
+                planner, boxes, position, heading, goal, preferred=plan['target'])
+            if self.pivot_shift is None:
+                self.failed = True
+                self.failure_reason = 'prepared_escape_handoff_blocked'
+                return False
+            self.goal_heading, self.target = goal, self.pivot_shift.target
+            self.escape_plan, self.direct_pivot = None, False
+            return True
         selector=LocalTurnManeuver(goal);selector.stage_margin=plan['margin'];target=plan['target'].copy()
         if not (body_translation_recovery_clear(planner,boxes,position,heading,target)
                 and turn_placement_clear(planner,boxes,target,heading,goal,selector.stage_margin)
@@ -230,7 +265,7 @@ class LocalStagingControl:
         position=np.asarray(position[:2],float)
         if not self.profile_initialized:
             self.profile_initialized=True
-            if not self.direct_pivot and limiter.policy_command is not None and abs(wrap(self.goal_heading-heading))>.60:
+            if self.pivot_shift is None and not self.direct_pivot and limiter.policy_command is not None and abs(wrap(self.goal_heading-heading))>.60:
                 self.selector.reserve_margin=.08
                 reserved=self._select_target(planner,boxes,position,heading)
                 if reserved is not None:self.target=reserved
@@ -247,9 +282,26 @@ class LocalStagingControl:
             self.failure_reason=self.failure_reason or ('stage_deadline' if now-self.started>20. else 'stage_translation_budget')
             self.failed=True
             return np.zeros(3),{**state,'needs_replan':True,'staging_phase':'staging_failed','staging_failure_reason':self.failure_reason}
+        if self.pivot_shift is not None:
+            command, detail = self.pivot_shift.update(position, heading, planner, boxes, limiter, now)
+            if detail['needs_replan']:
+                self.failed = True
+                self.failure_reason = 'measured_turn_shift_blocked'
+                detail['staging_failure_reason'] = self.failure_reason
+            elif self.pivot_shift.turn_end is not None:
+                self.goal_heading = self.pivot_shift.turn_end
+                self.pivot_heading = heading
+                self.pivot_shift = None
+                self.direct_pivot = True
+                self.phase = 'staging_turn'
+            return command, {**state, **detail}
         if self.phase!='staging_move':self.translation_heading=None
         if self.phase!='staging_turn':self.turn_position_hold.reset()
-        turn_end=heading+wrap(self.goal_heading-heading)
+        error=wrap(self.goal_heading-heading)
+        if self.pivot_heading is not None:
+            self.pivot_heading += wrap(heading - self.pivot_heading)
+            error = self.goal_heading - self.pivot_heading
+        turn_end=heading+error
         # The selected turn pose already has a checked clearance margin.
         # Keep it for admission and target validation: silently dropping a
         # .05m selection to .025m can brake after a5mm grid-cell crossing,
@@ -276,7 +328,6 @@ class LocalStagingControl:
                      turn_placement_latched=bool(self.placement_latched))
         settled=(np.linalg.norm(limiter.measured[:2])<.06 and abs(limiter.measured[2])<.10
                  and np.linalg.norm(limiter.command[:2])<.06 and abs(limiter.command[2])<.10)
-        error=wrap(self.goal_heading-heading)
         if self.phase=='staging_move':
             if can_start_turn:
                 self.phase='staging_brake';self.stable_since=None
@@ -352,8 +403,14 @@ class LocalStagingControl:
                 state['turn_brake_reason']='retained_reverse_motion' if reversed_motion else 'target_braking_distance'
                 return np.zeros(3),{**state,'staging_phase':self.phase}
             native=limiter.policy_command is not None
-            request=np.array([0.,0.,self.yaw_rate.request(error,limiter.measured[2],now,native=native)])
-            state['turn_rate_profile']='unitree45_continuous' if native else 'legacy_measured_cruise'
+            sdk_rate = getattr(limiter, 'staging_yaw_rate', None)
+            if sdk_rate is not None:
+                rate = math.copysign(sdk_rate, error)
+                state['turn_rate_profile'] = 'sdk_configured_yaw'
+            else:
+                rate = self.yaw_rate.request(error,limiter.measured[2],now,native=native)
+                state['turn_rate_profile']='unitree45_continuous' if native else 'legacy_measured_cruise'
+            request=np.array([0.,0.,rate])
             # Keep the effective stepping gait until predictive braking.
             # Returning to pure yaw after only 0.18 rad repeatedly stalls it.
             if self.direct_pivot:

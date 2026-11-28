@@ -268,32 +268,70 @@ def test_missing_current_target_surface_blocks_contact():
     assert checker.diagnostic['reason'] == 'target_surface_not_measured'
 
 
-def test_post_push_reset_preserves_obstacles_and_requires_rays_to_clear_the_old_box():
+@pytest.mark.parametrize('filename', ['box_30x80x30.yaml', 'box_30x80x30_auto_face.yaml'])
+def test_post_push_reset_keeps_confirmed_floor_and_ring_without_new_rays(filename):
     from deploy.app.config import ROOT, load
     from deploy.tests.test_online_navigation import observation
-    field = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')['interaction']
+    field = load(interaction_path=ROOT/'configs'/filename)['interaction']
     engine = NavigationEngine(config(), field)
     layers, planner = engine.layers, engine.planner
     box = BoxState('box-1', (1., .10), (.30, .80, .30), local_dimensions=(.30, .80, .30),
                    orientation=(1., 0., 0., 0.), center_z=.15)
-    clear = planner.cell((1.05, .15))
     mixed = planner.cell((1.05, .35))
-    ring = planner.cell((1.05, .55))
+    outside = planner.cell((1.05, .85))
     mask = np.zeros_like(layers.observed)
     mask[mixed] = True
     engine.observe(observation(1, points=[[.87, .01, z] for z in (.13, .17, .21)]), 1., [box])
-    assert layers.tracked_occupied[clear] and layers.observed[ring]
+    area = layers.box_floor_areas[box.id].copy()
+    clear = area & ~mask
+    assert layers.tracked_occupied[planner.cell(box.xy)] and area[planner.cell((1.05, .55))]
+    assert not area[outside] and not layers.observed[outside]
     planner.mixed_box_cells[box.id] = mask
     engine.map_observed_at = .95
     engine._retire_object_tracks({box.id}, 'post_push_box_unknown', after_push=True)
     assert not layers.current_boxes and not layers.global_boxes
-    assert not layers.observed[clear] and not planner.free[clear]
-    assert layers.local_occupied[mixed] and layers.observed[ring]
-    # A fresh pass on the exposed floor can establish it as ordinary walking space.
-    packet = observation(2, points=[[2.1, .15, .02]])
-    packet['sensors']['lidar']['position'] = np.array([0., .15, .3])
-    engine.observe(packet, 1.2)
-    assert layers.observed[clear] and planner.free[clear]
+    assert layers.observed[area].all() and layers.global_observed[area].all()
+    assert planner.free[clear].all() and not layers.global_occupied[clear].any()
+    assert layers.local_occupied[mixed] and not planner.free[mixed]
+    assert not layers.observed[outside]
+    assert layers.events[-1]['cells_reset_to_unknown'] == 0
+    # Neither an unrelated scan nor a goal change should erase the known floor.
+    engine.observe(observation(2, points=[[-.8, -1., .15]]), 1.2)
+    engine.set_goal((2., 0.), 1.3)
+    assert planner.free[clear].all() and layers.global_observed[area].all()
+    # New, independent returns on the old floor still participate in avoidance.
+    engine.observe(observation(3, points=[[1.05, .15, .15]]), 1.5)
+    assert layers.local_occupied[planner.cell((1.05, .15))]
+
+
+def test_field_box_pose_update_between_scans_preserves_earlier_floor():
+    from deploy.app.config import ROOT, load
+    from deploy.tests.test_online_navigation import observation
+
+    field = load(interaction_path=ROOT/'configs/box_30x80x30_auto_face.yaml')['interaction']
+    engine = NavigationEngine(config(), field)
+    layers = engine.layers
+    box = BoxState('box-1', (1., .10), (.30, .80, .30), local_dimensions=(.30, .80, .30),
+                   orientation=(1., 0., 0., 0.), center_z=.15)
+    packet = observation(1, points=[[.87, .01, z] for z in (.13, .17, .21)])
+    engine.observe(packet, 1., [box])
+    covered = layers.box_floor_areas[box.id].copy()
+    old = layers.tracked_occupied.copy()
+    obstacle = engine.planner.cell((1.05, .35))
+    assert old[obstacle]
+    layers.local_hits[obstacle] = True
+    layers.hit_time[obstacle] = 1.
+    engine.push_speed_sent(box.id)
+    # BoxMapMemory can publish a new fitted pose between admitted LiDAR scans.
+    moved = replace(box, xy=(1., -.95))
+    layers.detected_boxes[box.id] = moved
+    layers.update(1.2, packet, (), force=True)
+    assert layers.scan_count == 1 and not layers.tracked_occupied[old].any()
+    assert layers.observed[covered].all() and layers.global_observed[covered].all()
+    assert not engine.planner.free[obstacle] and layers.local_occupied[obstacle]
+    old[obstacle] = False
+    assert engine.planner.free[old].all()
+    assert layers.global_occupied[engine.planner.cell(moved.xy)]
 
 
 def test_trailing_short_edge_waits_for_a_new_scan_while_an_obstacle_ahead_blocks():

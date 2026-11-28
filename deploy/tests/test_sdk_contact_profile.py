@@ -597,11 +597,14 @@ def test_auto_face_selects_each_side_and_reserves_the_field_stroke(direction):
     def select(free):
         return planner.first_contact_plan(start, [box], {'B1'}, free, profile(), auto_push_speed=.50, goal=goal)
     free = planner.free.copy()
+    # An obstacle beyond the parked box, inside the old braking reserve.
+    extent = abs(direction) @ np.array(dims[:2])/2
+    free[planner.cell(direction * (extent + .75))] = False
     chosen = select(free)
     np.testing.assert_allclose(chosen.direction, direction)
     assert chosen.push_distance == pytest.approx(SHORT_END_PUSH_DISTANCE_M)
     # Place a block beyond the old 10 cm stroke, inside the timed stroke.
-    cell = planner.cell(direction * (abs(direction) @ np.array(dims[:2])/2 + .45))
+    cell = planner.cell(direction * (extent + .45))
     free[cell] = False
     alternate = select(free)
     assert alternate is None or not np.allclose(alternate.direction, direction)
@@ -632,8 +635,8 @@ def test_auto_face_exclusions_follow_the_box_through_refits():
     assert select(replace(box, id='B2'), (1, 0)) is not None
 
 
-@pytest.mark.parametrize('box_y, expected_y', [(.33, 1.), (-.33, -1.), (0., None)])
-def test_auto_face_must_clear_the_goal_corridor_in_one_field_stroke(box_y, expected_y):
+@pytest.mark.parametrize('box_y, expected_y', [(.33, 1.), (-.33, -1.), (0., -1.)])
+def test_auto_face_can_open_a_route_without_clearing_the_original_corridor(box_y, expected_y):
     from deploy.interaction.first_push import RegisteredFacePlanner, SHORT_END_PUSH_DISTANCE_M
     planner = RegisteredFacePlanner(np.ones((160, 160), bool), [[-4, 4], [-4, 4]],
                                     resolution=.05, robot_radius=.30)
@@ -642,15 +645,14 @@ def test_auto_face_must_clear_the_goal_corridor_in_one_field_stroke(box_y, expec
     start, goal = (-2., .025), (2., .025)
     plan = planner.first_contact_plan(start, [box], {box.id}, planner.free, profile(),
                                       goal=goal, auto_push_speed=.50)
-    if expected_y is None:
-        # With the long side across the corridor, neither side clears it in 53.3 cm.
-        assert plan is None
-    else:
-        np.testing.assert_allclose(plan.direction, (0., expected_y))
-        assert plan.push_distance == pytest.approx(SHORT_END_PUSH_DISTANCE_M)
-        assert plan.remaining_route_m > 0
-        assert plan.score == pytest.approx(planner.length(start, plan.approach_path)
-                                           + 2.5*plan.push_distance + plan.remaining_route_m)
+    np.testing.assert_allclose(plan.direction, (0., expected_y))
+    if box_y == 0.:
+        clearance = planner.clearance(box, plan.destination_xy)
+        assert clearance['passage_clearance_margin_m'] < 0.
+    assert plan.push_distance == pytest.approx(SHORT_END_PUSH_DISTANCE_M)
+    assert plan.remaining_route_m > 0
+    assert plan.score == pytest.approx(planner.length(start, plan.approach_path)
+                                       + 2.5*plan.push_distance + plan.remaining_route_m)
 
 
 def test_rejected_face_can_be_replaced_only_by_another_face_that_clears_the_same_goal():
@@ -662,12 +664,11 @@ def test_rejected_face_can_be_replaced_only_by_another_face_that_clears_the_same
     def select():
         return planner.first_contact_plan((-2., .025), [box], {box.id}, planner.free, profile(), goal=(2., .025),
                                           auto_push_speed=.50, rejected_faces=rejected)
-    first = select()
-    assert abs(first.direction[1]) == 1.
-    rejected[box.id].append(first.direction)
-    second = select()
-    np.testing.assert_allclose(second.direction, -np.array(first.direction))
-    rejected[box.id].append(second.direction)
+    for _ in range(4):
+        plan = select()
+        assert plan is not None and plan.remaining_route_m > 0
+        assert plan.direction not in rejected[box.id]
+        rejected[box.id].append(plan.direction)
     assert select() is None
 
 
@@ -700,7 +701,8 @@ def test_auto_face_can_detour_around_parked_box_but_still_needs_route_to_goal():
 
     def select(boxes):
         return planner.first_contact_plan(start, boxes, {box.id}, planner.free, profile(),
-                                          goal=goal, auto_push_speed=.50)
+                                          goal=goal, auto_push_speed=.50,
+                                          rejected_faces={box.id: [(1., 0.), (-1., 0.), (0., 1.)]})
 
     plan = select([box])
     np.testing.assert_allclose(plan.direction, direction)

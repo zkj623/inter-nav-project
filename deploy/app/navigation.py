@@ -8,6 +8,7 @@ import math
 from collections import deque
 from copy import copy
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -27,7 +28,7 @@ from deploy.interaction.first_push import (RegisteredFacePlanner, TimedFacePush,
                                           TRIAL_YAW_TOLERANCE, face_turn_profile, trial_push_speed)
 from deploy.robot.observation import navigation_lidar
 from deploy.robot.world_boundary import WorldBoundary
-from deploy.robot.pivot import measured_pivot_clear
+from deploy.robot.pivot import MeasuredPivotShift, measured_pivot_clear
 from grutopia_extension.interactive_navigation.box_push_navigation import BoxDecision, BoxState
 
 from grutopia_extension.interactive_navigation.mapping import MappingConfig, OccupancyGridMap
@@ -66,6 +67,8 @@ class DeploymentNavigationMap(OnlineNavigationMap):
         self.interior = None
         self.field_survey = None
         self.measured_inside = False
+        self.has_mapped_floor = False
+        self.map_invalidated_at = -math.inf
         super().__init__(*args, **kwargs)
         self.approach_reference = None
         self.surface_checker = None
@@ -123,6 +126,14 @@ class DeploymentNavigationMap(OnlineNavigationMap):
         planner.planning_scope = 'global'
         planner.planning_observed = None
         return planner
+
+    def unknown_with_no_returns(self, cell):
+        return (not self.observed[cell] and not self.global_observed[cell]
+                and (self.interior is None or self.interior[cell])
+                and not (self._latest_static[cell] or self.static_occupied[cell] or self.local_hits[cell]
+                         or self.tracked_occupied[cell] or self.global_tracked[cell] or self.stable_obstacles[cell]
+                         or self.evidence.static_occupied[cell] or self.evidence.log_odds[cell] > 0.
+                         or any(mask[cell] for mask in getattr(self.planner, 'mixed_box_cells', {}).values())))
 
     def field_box_sweep_free(self, observed_free):
         """Where the field box may slide. The robot still uses the observed walking map."""
@@ -245,17 +256,17 @@ class DeploymentNavigationMap(OnlineNavigationMap):
                 area &= self.interior
             if previous is None or not np.array_equal(area, previous):
                 self.box_floor_areas[box.id] = area
+                self.confirmed_box_floor |= area
                 self.box_floor_changed = True
-            floor = area if previous is None else area | previous
-            # Replace historical clutter, including at the old edge. A fresh
-            # obstacle-height return that the fit cannot explain still counts.
-            obstacle = hit & floor
+            # Clean clutter around the current fit. Independent obstacles at
+            # a previous location now follow normal sensor updates.
+            obstacle = hit & area
             owned = self.planner.measured_box_cells.get(box.id)
             if owned is not None:
                 obstacle &= ~owned[1]
-            clear = floor & ~obstacle
+            clear = area & ~obstacle
             for evidence in (self.evidence, self.surface_checker.evidence):
-                evidence.observed[floor] = True
+                evidence.observed[area] = True
                 evidence.log_odds[clear] = np.minimum(0., evidence.log_odds[clear])
             self.static_occupied[clear] = self.stable_obstacles[clear] = False
             self.local_hits[clear] = False
@@ -296,6 +307,10 @@ class DeploymentVelocityLimiter(VelocitySlewLimiter):
 
     def preview(self, target, now):
         return super().preview(checked_velocity(target, self.limits), now)
+
+    @property
+    def staging_yaw_rate(self):
+        return self.limits['max_wz']
 
     def preview_directional_translation(self, target, now):
         return super().preview_directional_translation(checked_velocity(target, self.limits), now)
@@ -371,6 +386,7 @@ class NavigationEngine:
                                  + self.planner.navigation_route_radius if self.contact_profile else 0.),
             local_hz=float(config.get('local_map_hz', 10.)), global_hz=float(config.get('global_map_hz', 1.)),
             local_radius=float(config.get('local_map_radius', 3.)))
+        self.planner.unknown_with_no_returns = self.layers.unknown_with_no_returns
         self.layers.capture_contact_evidence = self.contact_profile is not None
         self.contact_collision = (ContactCollisionChecker(self.mapping_config, self.planner, self.contact_profile,
                                                           world_boundary=self.world_boundary)
@@ -400,6 +416,13 @@ class NavigationEngine:
     @property
     def timed_face_push(self):
         return self.upper_short_end or self.auto_face
+
+    @property
+    def mapped_route_control(self):
+        """These phases track surveyed floor with odometry, including the approach to a box."""
+        return (self.layers.has_mapped_floor and not self.execution.active and not self.execution.awaiting_stop
+                and self.phase in ('decide', 'navigate', 'replan_frontier', 'cross_passage', 'box_approach',
+                                   'box_stage_brake', 'box_stage_translate', 'box_turn'))
 
     @property
     def path(self):
@@ -470,9 +493,6 @@ class NavigationEngine:
         if layers.interior is not None:
             owned &= layers.interior
         if after_push:
-            # Keep independent obstacles, including returns mixed with the target.
-            owned &= ~(layers.evidence.static_occupied | layers.local_hits | layers.stable_obstacles
-                       | layers.evidence.occupied_mask())
             for key in retired_ids:
                 mixed = self.planner.mixed_box_cells.pop(key, None)
                 if mixed is not None:
@@ -486,11 +506,8 @@ class NavigationEngine:
                 layers.top_returns.pop(key, None)
                 self.current_proposals.pop(key, None)
         if owned.any():
-            layers.evidence.log_odds[owned] = 0.
-            layers.observed[owned] = False
-            layers.global_observed[owned] = False
-            layers.local_hits[owned] = False
-            layers.hit_time[owned] = -math.inf
+            owned = layers.clear_vacated_box_evidence(owned, preserve_obstacles=after_push)
+            layers.observed[owned] = layers.confirmed_box_floor[owned]
             layers.vacated_time[owned] = self.now
         layers.detected_boxes = {box.id: box for box in retained}
         layers.current_boxes = retained
@@ -507,7 +524,7 @@ class NavigationEngine:
         self.planner.interactable_ids -= retired_ids
         layers.events.append({'event': 'object_tracks_retired', 'time_s': self.now,
                               'object_ids': sorted(retired_ids), 'reason': reason,
-                              'cells_reset_to_unknown': int(owned.sum())})
+                              'cells_reset_to_unknown': int(np.count_nonzero(owned & ~layers.observed))})
 
     def _reset_execution(self):
         self._restore_navigation_motion()
@@ -526,6 +543,7 @@ class NavigationEngine:
         self.limiter = DeploymentVelocityLimiter(self.velocity_limits,
             linear_acceleration=float(self.config.get('linear_acceleration', .50)),
             yaw_acceleration=float(self.config.get('yaw_acceleration', 1.50)))
+        self.planner.find_measured_pivot_shift = partial(MeasuredPivotShift.find, limiter=self.limiter)
         self.tracker = None
         self._prepared_tracker = None
         self.skill = None
@@ -708,6 +726,12 @@ class NavigationEngine:
             valid_stamp = (isinstance(stamp, (int, float)) and not isinstance(stamp, bool)
                            and math.isfinite(stamp) and stamp <= self.now)
             self.map_observed_at = float(stamp) if valid_stamp else None
+            if self.world_boundary is None or self.layers.measured_inside:
+                # Untimestamped fixtures may establish an initial map, but only a
+                # measured capture after a push may authorize using that map again.
+                if (self.layers.map_invalidated_at == -math.inf
+                        or valid_stamp and stamp > self.layers.map_invalidated_at):
+                    self.layers.has_mapped_floor = True
             self.map_observation_id = self.layers.last_scan
             self.latest_visible_ids = frozenset(self.layers.visible_box_ids)
             self.visible_at.update({object_id: self.now for object_id in self.latest_visible_ids})
@@ -1073,6 +1097,8 @@ class NavigationEngine:
             self.sub_arrival = ObservedSubgoalArrival()
             if self.timed_face_push and self.box_approach is not None:
                 plan = self.box_approach
+                if plan.approach_path and np.allclose(target, plan.approach_xy):
+                    self.subtracker = self._tracker(plan.approach_path, short_goal=True)
                 tangent = np.array([-plan.direction[1], plan.direction[0]])
                 if self.rejected_stages or abs((target - plan.initial_xy) @ tangent) > .05:
                     # Walking 16 cm short of a side stage leaves another
@@ -1547,6 +1573,8 @@ class NavigationEngine:
         return self._output(np.zeros(3))
 
     def _release_timed_push(self, stopped_at):
+        self.layers.has_mapped_floor = False
+        self.layers.map_invalidated_at = stopped_at
         # Only reached on the matching SDK stop acknowledgement after a dispatched stroke.
         skill = self.skill
         push = skill.timed_push
@@ -1732,15 +1760,15 @@ class NavigationEngine:
         self.layers.refresh_global(reason='decision')
         if self.timed_face_push and self.trial_used and not self._push_finished():
             return self._finish(False, 'push_aside:first_push_displacement_unconfirmed')
+        box_wait = None
         if self.timed_face_push and not self.trial_used and not self.trial_targets:
-            reason = 'waiting_for_registered_box' if self.full_motion_feedback else 'waiting_for_motion_feedback'
-            return self._apply_decision(BoxDecision('wait', reason), None, recognition)
-        if self.auto_face and self.trial_targets and all(
-                len(self.rejected_push_faces.get(key, ())) >= 4 for key in self.trial_targets):
-            return self._apply_decision(BoxDecision('wait', 'all_push_faces_rejected'), None, recognition)
+            box_wait = BoxDecision('wait', 'waiting_for_registered_box' if self.full_motion_feedback
+                                   else 'waiting_for_motion_feedback')
+            if self.upper_short_end:
+                return self._apply_decision(box_wait, None, recognition)
         # A straight throat can put the robot inside both circular wall buffers.
         # Check for an oriented way through before trying to back out of it.
-        if (not self.trial_targets and self.passage is None
+        if ((self.auto_face or not self.trial_targets) and self.passage is None
                 and not self.recovery_pending_settle and self._try_narrow_passage()):
             return self._brake()
         current = self.layers.current_boxes
@@ -1812,7 +1840,21 @@ class NavigationEngine:
             self.passage = None
         self._planning_boundary('global_decision')
         if self.trial_targets:
+            # Include a newly recognized box even between periodic global map updates.
             self.layers.refresh_global(reason='registered_first_contact')
+        if self.auto_face and not self.trial_used:
+            # Use the ordinary walking map with every box at its measured position.
+            goal = self.goal[:2]
+            if self.layers.global_observed[self.planner.cell(goal)]:
+                path = self._route(goal)
+                if path:
+                    return self._apply_decision(BoxDecision('navigate', 'observed_goal_route'), goal,
+                                                recognition, planned_path=path)
+            if box_wait is not None:
+                return self._apply_decision(box_wait, None, recognition)
+            if all(len(self.rejected_push_faces.get(key, ())) >= 4 for key in self.trial_targets):
+                return self._apply_decision(BoxDecision('wait', 'all_push_faces_rejected'), None, recognition)
+        if self.trial_targets:
             free = self.planner.free
             with self.layers.global_planning():
                 push_free = self.planner.box_free & free
@@ -1885,7 +1927,7 @@ class NavigationEngine:
         self._reset_subnavigation()
         return self._output(np.zeros(3))
 
-    def _apply_decision(self, decision, endpoint, recognition):
+    def _apply_decision(self, decision, endpoint, recognition, *, planned_path=None):
         self.layers.decision = {**(decision.explanation or {}), 'kind': decision.kind,
                                 'reason': decision.reason, 'decision_time_s': self.now}
         event = {'event': 'decision', 'time_s': self.now, 'kind': decision.kind, 'reason': decision.reason}
@@ -1928,7 +1970,7 @@ class NavigationEngine:
             return self._brake()
         self.endpoint = tuple(endpoint)
         self.goal_kind = 'frontier' if decision.kind == 'explore' else 'task'
-        path = self._route(endpoint)
+        path = self._route(endpoint) if planned_path is None else planned_path
         if not path:
             if self.goal_kind == 'frontier':
                 self.selector.defer_frontier(endpoint, self.now)
@@ -1974,7 +2016,8 @@ class NavigationEngine:
             lidar = self.observation['sensors'].get('lidar', {})
             points = lidar.get('pointcloud', ())
             interior_ray = self.layers.measured_inside and self.layers.last_scan == lidar.get('physics_step')
-            if not len(points) or not (interior_ray or self.world_boundary.point_mask(points).any()):
+            if not self.mapped_route_control and (not len(points) or not (
+                    interior_ray or self.world_boundary.point_mask(points).any())):
                 if self.execution.active or self.phase in TIMED_PUSH_PHASES:
                     return self._finish(False, 'no_lidar_returns_in_world_boundary')
                 if not self.waiting_for_field_scan:
@@ -2037,7 +2080,7 @@ class NavigationEngine:
             return self._output(np.zeros(3))
         if self.phase == 'cross_passage':
             return self._cross_narrow()
-        if (self._within_goal_tolerance() and (not self.timed_face_push or
+        if (self._within_goal_tolerance() and (not self.timed_face_push or (self.auto_face and not self.trial_used) or
                 (self._push_finished() and not self.recovery_pending_settle
                  and not self._tracker_route_start_blocked(self.layers.current_boxes)))):
             if self.goal_stop.update(self.position, self.linear, self.angular, self.tilt, self.now):

@@ -17,8 +17,8 @@ def checked_velocity(command, config):
     return velocity
 
 
-def check_observation(snapshot, now, robot, control, mapping, camera=False):
-    snapshot.require_fresh(now, robot['max_data_age_s'], camera)
+def check_observation(snapshot, now, robot, control, mapping, camera=False, *, mapped_route=False):
+    snapshot.require_fresh(now, robot['max_data_age_s'], camera, mapped_route=mapped_route)
     p = snapshot.observation['position']
     w, x, y, z = snapshot.observation['orientation']
     if 1-2*(x*x+y*y) < math.cos(math.radians(control['max_tilt_degrees'])):

@@ -27,6 +27,8 @@ class Perception:
 
 
 class Engine:
+    mapped_route_control = False
+
     def __init__(self):
         self.execution = SimpleNamespace(awaiting_stop=False, identity='synthetic-skill')
         self.layers = SimpleNamespace(scan_count=1, last_scan=-1,

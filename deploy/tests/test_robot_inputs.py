@@ -39,6 +39,7 @@ def sensor(calibrated=True):
     source = RosSensors.__new__(RosSensors)
     source.config = dict(load()['robot'], map_frame='odom', base_frame='base_link', lio_imu_frame='base_link')
     source.matched_scan = None
+    source.last_delivered_scan = None
     source.mount = None
     source.registered_poses = deque(maxlen=8)
     source.registered_scans = deque(maxlen=8)
@@ -165,6 +166,22 @@ def test_odom_pose_needs_no_tf_and_cloud_origin_moves_with_robot():
     assert source.continuity.fault is None
     with pytest.raises(ValueError, match='Non-increasing'):
         source._lidar(cloud())
+
+
+def test_cloud_gap_keeps_measured_odom_and_gyro_separate_from_scan_origin():
+    source = sensor()
+    old = matched_packet(source)
+    pose = odometry(1_610_000_000, 1.2)
+    source._pose(pose)
+    source._imu(Message(header=Message(stamp=pose.header.stamp, frame_id=source.config['imu_frame']),
+                        angular_velocity=pose.twist.twist.angular, linear_acceleration=Message(x=0., y=0., z=1.)))
+    packet = source.latest()
+    assert packet.pose_at > old.pose_at and packet.lidar_at == old.lidar_at
+    assert packet.observation['position'][0] == pytest.approx(1.2)
+    lidar = packet.observation['sensors']['lidar']
+    assert lidar['physics_step'] == old.observation['sensors']['lidar']['physics_step']
+    np.testing.assert_allclose(lidar['position'], old.observation['sensors']['lidar']['position'])
+    assert source.latest().pose_at == packet.pose_at
 
 
 def test_mid360_pairs_registered_points_world_velocity_and_raw_imu():

@@ -108,7 +108,7 @@ class Snapshot:
                 sensors['camera'] = {**camera, 'pointcloud': xyz, 'depth': depth}
         return replace(self, observation={**self.observation, 'sensors': sensors})
 
-    def require_fresh(self, now, max_age, camera=False):
+    def require_fresh(self, now, max_age, camera=False, *, mapped_route=False):
         times = [('odom', self.pose_at), ('lidar', self.lidar_at)]
         if camera:
             if self.camera_at is None:
@@ -118,7 +118,7 @@ class Snapshot:
             age = now-stamp
             if not np.isfinite(age):
                 raise ValueError(f'{name} observation has an invalid timestamp')
-            if age > max_age:
+            if age > max_age and not (mapped_route and name == 'lidar'):
                 raise ValueError(f'{name} observation stale: age={age*1000:.1f} ms, limit={max_age*1000:.0f} ms')
             if age < -.05:
                 raise ValueError(f'{name} observation future: ahead={-age*1000:.1f} ms, limit=50 ms')

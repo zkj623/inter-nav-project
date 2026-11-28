@@ -80,6 +80,7 @@ class RosSensors:
         # instead of aliasing a fixed poll against the driver's cadence.
         self.frame_ready = threading.Condition(self.lock)
         self.matched_scan = None
+        self.last_delivered_scan = None
         self.registered_poses = deque(maxlen=8)
         self.registered_scans = deque(maxlen=8)
         self.previous_scan_end_at = None
@@ -292,8 +293,8 @@ class RosSensors:
             if self.matched_scan is None:
                 self.last_error = 'Waiting for time-aligned odometry and scan'
                 return None
-            pose, scan, linear = self.matched_scan
-            seq, pose_at, p, q = pose
+            scan_pose, scan, linear = self.matched_scan
+            seq, pose_at, p, q = scan_pose
             lidar_at, lidar = scan
             lidar = dict(lidar)
             self._pair_error = None
@@ -302,6 +303,14 @@ class RosSensors:
             # Missing calibration permits recording only; runtime must not build a map.
             lidar['position'] = transform(offset if offset is not None else [0, 0, 0], p, q)
             sensors = {'lidar': lidar}
+            # Retain the points and origin at the paired scan pose. During a
+            # cloud gap the latest measured odometry and its gyro can still
+            # supply body feedback for a route on the existing map.
+            if self.registered_poses and self.last_delivered_scan == scan_pose[0]:
+                newer, newer_linear = self.registered_poses[-1]
+                if newer[0] > seq and any(abs(v[0]-newer[0]) <= self.imu_tolerance_ns for v in self.imu_samples):
+                    seq, pose_at, p, q = newer
+                    linear = newer_linear
             imu = min(self.imu_samples, key=lambda v: abs(v[0]-seq), default=None)
             if imu is None or abs(imu[0]-seq) > self.imu_tolerance_ns:
                 self.last_error = 'Waiting for MID-360S IMU at odometry time'
@@ -316,6 +325,7 @@ class RosSensors:
             raw = {'position': p, 'orientation': q, 'sensors': sensors,
                    'body_linear_velocity': linear, 'body_angular_velocity': angular}
             observation = normalize(raw, self.config['ground_z'] if calibrated else 0.)
+            self.last_delivered_scan = scan_pose[0]
         self.sequence += 1
         return Snapshot(observation, time.monotonic(), pose_at, lidar_at, None, velocity, self.sequence,
                         geometry_calibrated=calibrated, planning_frame=self.config['map_frame'])

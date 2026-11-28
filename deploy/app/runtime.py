@@ -91,7 +91,7 @@ def run_replay(args, config):
             now = snapshot.captured_at
             if snapshot.geometry_calibrated:
                 check_observation(snapshot, now, config['robot'], config['runtime']['control'],
-                                  config['navigation']['mapping'])
+                                  config['navigation']['mapping'], mapped_route=tasks.engine.mapped_route_control)
             else:
                 snapshot.require_fresh(now, config['robot']['max_data_age_s'])
             if not started and args.task == 'navigate':
@@ -278,7 +278,7 @@ def run_live(args, config):
                 if config['interaction'].get('first_push_face') == 'upper_short_end':
                     print('首次推箱已启用。从地图上方接近短端面，向下推，停稳复测后检查原目标通路。', flush=True)
                 elif tasks.engine.auto_face:
-                    print('首次推箱已启用。自动选择箱面；走完机头间隙后，机身计划推进 53.3 厘米。', flush=True)
+                    print('自动选面已启用。有路直接到目标，无路时再选面推箱。机身推进行程 53.3 厘米。', flush=True)
                 else:
                     print('首次推箱已启用。点导航时优先接近已登记箱体，目标推移 10 厘米，停稳后复测。', flush=True)
             else:
@@ -318,12 +318,12 @@ def run_live(args, config):
             if not controller.fresh_cycle_required:
                 step_error = controller.step(snapshot, now)
             if controller.fresh_cycle_required:
-                # Both an operator start and a restart after planning need a
-                # fresh scan. A repackaged pre-arm sweep still has its old expiry.
+                # A mapped route needs a new measured pose after arming.
+                # Contact commands still need a new scan.
                 controller.fresh_cycle_required = False
-                if pace_on_lidar:
-                    controller.last_control_lidar_at = snapshot.lidar_at
-                observations.wait_next(snapshot, period, distinct_lidar=pace_on_lidar)
+                controller.last_control_lidar_at = snapshot.lidar_at
+                controller.last_control_pose_at = snapshot.pose_at
+                observations.wait_next(snapshot, period, distinct_lidar=pace_on_lidar and not tasks.engine.mapped_route_control)
                 continue
             observation_error = observation_error or step_error
             current_error = observations.last_error or observation_error
@@ -346,7 +346,7 @@ def run_live(args, config):
                 reserve = max(period, controller.last_decision_cost) + 1/control['poll_hz']
                 next_read = min(next_read, controller.last_expires_at-reserve)
             if pace_on_lidar and motion and motion.state == 'active':
-                observations.wait_next(snapshot, period, distinct_lidar=True)
+                observations.wait_next(snapshot, period, distinct_lidar=not tasks.engine.mapped_route_control)
             else:
                 observations.wait_next(snapshot, period, not_before=next_read)
     except Exception as exc:
