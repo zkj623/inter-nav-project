@@ -127,6 +127,12 @@ def refit_box_top(points, dimensions, origin, config, previous, recent=()):
     projected = (points[ids, :2]-anchor) @ refined
     bounds = np.quantile(projected, [.02, .98], axis=0)
     offset = bounds.mean(axis=0)
+    # Along the rim, missing one end of the lid shifts the midpoint of the
+    # returns. Move the mapped center only as far as the observed span requires.
+    low = bounds[1, across] - half[across]
+    high = bounds[0, across] + half[across]
+    if low <= high:
+        offset[across] = np.clip(0., low, high)
     # Old points stabilize the edge angle and width. Measure progress along
     # the push axis from the current scan, including when the box is moving.
     offset[normal_axis] = sign*(np.quantile(sign*projected[rim & current, normal_axis], .9)-half[normal_axis])

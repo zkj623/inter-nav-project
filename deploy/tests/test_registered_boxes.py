@@ -156,6 +156,26 @@ def test_known_lid_requires_current_rim_and_interior_and_identifies_only_the_nea
     assert shifted.center[1] == pytest.approx(-.012, abs=.002)
 
 
+def test_partial_long_rim_does_not_shift_the_box_center_toward_the_visible_half():
+    from types import SimpleNamespace
+    from deploy.perception.box_fitting import refit_box_top
+
+    center = np.array([1.13, -1.29])
+    prior = SimpleNamespace(center=(*center, .15), yaw_rad=-math.pi/2)
+    origin = np.array([1.28, -.35, .46])
+    config = dict(DEFAULT_TRACKING, any_face_top=True)
+    # The last scan sees both ends after a real 4 cm shift along the long face.
+    for left, right, shift in [(-.40, .28, 0.), (-.28, .40, 0.), (-.36, .44, .04)]:
+        x, y = np.meshgrid(np.linspace(left, right, 10), np.linspace(-.14, .15, 9))
+        lid = np.c_[x.ravel()+center[0], y.ravel()+center[1], np.full(x.size, .30)]
+        observed = refit_box_top(lid, (.30, .80, .30), origin, config, prior)
+        assert observed is not None
+        np.testing.assert_allclose(observed.center[:2], center + [shift, 0.], atol=.005)
+        assert observed.sees_push_face((0., -1.), .1)
+        assert not observed.sees_push_face((0., 1.), .1)
+        prior = observed
+
+
 def test_registration_permission_is_separate_and_has_actual_lidar_evidence():
     provider = engine()
     try:

@@ -103,12 +103,15 @@ def _body_polygon(body, xy, heading, extra=0.):
 
 
 class UnderfootWithdrawal:
-    """During a translation only, allow the already covered part of an unknown cell."""
+    """Withdraw from initial clearance overlap before turning on the unchanged map."""
 
     def __init__(self, planner, boxes, xy, heading):
         self.body = _padded_body(planner)
         self.origin = _body_polygon(self.body, xy, heading)
         self.cells = {}
+        self.margin_cells = set()
+        physical = _body_polygon(self.body, xy, heading, -PIVOT_CLEARANCE_M)
+        mapped_obstacle = getattr(planner, 'mapped_pivot_obstacle', None)
         offsets = _blocked_centers(planner, boxes, xy, self.body[3])
         if offsets is None:
             return
@@ -117,17 +120,24 @@ class UnderfootWithdrawal:
         for center in xy + offsets:
             cell = planner.cell(center)
             square = (center + corners).astype(np.float32)
-            if (planner.valid_cell(cell) and planner.unknown_with_no_returns(cell)
-                    and cv2.intersectConvexConvex(self.origin, square)[0] > 0.):
-                self.cells[cell] = square
+            if not planner.valid_cell(cell) or cv2.intersectConvexConvex(self.origin, square)[0] <= 0.:
+                continue
+            if not planner.unknown_with_no_returns(cell):
+                if (mapped_obstacle is None or not mapped_obstacle(cell)
+                        or cv2.intersectConvexConvex(physical, square)[0] > 0.):
+                    continue
+                self.margin_cells.add(cell)
+            self.cells[cell] = square
 
     def view(self, planner):
-        # Never modify the route or pivot map. Fresh hits and tracked boxes
-        # still block the sweep, including hits at the original contact.
+        # These cells are checked against the continuous sweep in permits().
+        # A new hit in an initially unknown cell still cancels the withdrawal.
         view = copy(planner)
         view.free = planner.free.copy()
         for cell in self.cells:
-            if planner.unknown_with_no_returns(cell):
+            allowed = (planner.mapped_pivot_obstacle(cell) if cell in self.margin_cells
+                       else planner.unknown_with_no_returns(cell))
+            if allowed:
                 view.free[cell] = True
         return view
 
@@ -135,11 +145,17 @@ class UnderfootWithdrawal:
         # At selection the whole padded sweep must withdraw or slide along
         # the original contact. In feedback, allow the actual body to use its
         # reserved 2.5 cm for gait sway inside that same initial envelope.
-        extra = math.sqrt(2)*drift - (PIVOT_CLEARANCE_M if executing else 0.)
-        body = _body_polygon(self.body, xy, heading, extra)
-        sweep = cv2.convexHull(np.vstack((body, body + (target-xy).astype(np.float32))))
-        for square in self.cells.values():
+        def sweep_with_margin(extra):
+            body = _body_polygon(self.body, xy, heading, extra)
+            return cv2.convexHull(np.vstack((body, body + (target-xy).astype(np.float32))))
+
+        drift_padding = math.sqrt(2)*drift
+        physical = sweep_with_margin(drift_padding - PIVOT_CLEARANCE_M) if executing or self.margin_cells else None
+        sweep = physical if executing else sweep_with_margin(drift_padding)
+        for cell, square in self.cells.items():
             area, intersection = cv2.intersectConvexConvex(sweep, square)
+            if cell in self.margin_cells and cv2.intersectConvexConvex(physical, square)[0] > 0.:
+                return False
             if area > 0. and any(cv2.pointPolygonTest(self.origin, tuple(map(float, vertex)), True) < -2e-6
                                  for vertex in intersection.reshape(-1, 2)):
                 return False
@@ -156,9 +172,39 @@ def _stopping_sweep_clear(planner, boxes, xy, heading, velocity, yaw_rate, accel
     horizon = .60 + speed / (2 * acceleration)
     c, s = math.cos(heading), math.sin(heading)
     travel = np.array([[c, -s], [s, c]]) @ velocity * horizon
-    radius = _padded_body(planner)[3]
-    drift = (radius + np.linalg.norm(travel)) * abs(yaw_rate) * horizon
-    return _shift_clear(planner, boxes, xy, heading, xy + travel, drift, withdrawal, executing=True)
+    body = _padded_body(planner)
+    yaw_span = abs(yaw_rate) * horizon
+    drift = (body[3] + np.linalg.norm(travel)) * yaw_span
+    if _shift_clear(planner, boxes, xy, heading, xy + travel, drift, withdrawal, executing=True):
+        return True
+    if not yaw_span or withdrawal is not None:
+        return False
+
+    # During a pure translation the trunk can sway in either yaw direction.
+    # Bound every rotated footprint and every partial stopping displacement
+    # independently. Their convex sum includes a stride that stops between scans.
+    yaw_span = min(yaw_span, math.pi)
+    intervals = math.ceil(yaw_span / math.radians(8.))
+    angles = np.linspace(-yaw_span, yaw_span, 2*intervals + 1)
+    cosines, sines = np.cos(angles), np.sin(angles)
+    rotations = np.stack((cosines, -sines, sines, cosines), axis=1).reshape(-1, 2, 2)
+    corners = _body_polygon(body, np.zeros(2), heading)
+    footprints = (corners @ rotations.transpose(0, 2, 1)).reshape(-1, 2)
+    stops = np.vstack(([0., 0.], rotations @ travel))
+    points = (footprints[:, None, :] + stops).reshape(-1, 2)
+    hull = cv2.convexHull(points.astype(np.float32)).reshape(-1, 2)
+    # Cover the arc between sampled corners and between sampled stride ends.
+    padding = (body[3] + np.linalg.norm(travel)) * (1 - math.cos(yaw_span / (2*intervals))) + 1e-6
+    cells = _blocked_centers(planner, boxes, xy, np.max(abs(hull), axis=0) + padding)
+    if cells is None:
+        return False
+    edges = np.roll(hull, -1, axis=0) - hull
+    axes = np.vstack((np.eye(2), np.column_stack((-edges[:, 1], edges[:, 0]))))
+    bounds = hull @ axes.T
+    half_cell = (planner.resolution/2 + padding) * abs(axes).sum(axis=1)
+    projected = cells @ axes.T
+    overlap = (projected >= bounds.min(axis=0) - half_cell) & (projected <= bounds.max(axis=0) + half_cell)
+    return not overlap.all(axis=1).any()
 
 
 class MeasuredPivotShift:
@@ -189,7 +235,9 @@ class MeasuredPivotShift:
             if request is None:
                 return False
             stride = checked_velocity(request, limiter.limits)
-            landing = .02 if withdrawal is not None else 0.
+            # Accept a landing only if the turn also fits at the edge of the
+            # same position tolerance that ends the measured translation.
+            landing = min(.02, planner.resolution / 4)
             return (_stopping_sweep_clear(motion, boxes, xy, heading, stride[:2], 0., limiter.linear_acceleration, withdrawal)
                     and _clear_turn_end(planner, boxes, target, heading, goal, landing) is not None)
 
@@ -207,8 +255,11 @@ class MeasuredPivotShift:
         lateral = np.array([-forward[1], forward[0]])
         progress = fwd*math.cos(goal-heading) + left*math.sin(goal-heading)
         order = np.lexsort((-progress.ravel(), distance.ravel()))
+        # To turn beside a mapped obstacle the shortest retreat may initially
+        # lead away from the route. Unknown floor still requires forward progress.
+        crosses_unknown = withdrawal is not None and withdrawal.cells.keys() != withdrawal.margin_cells
         for index in order:
-            if not 0 < distance.flat[index] <= radius or (withdrawal is not None and progress.flat[index] <= 0):
+            if not 0 < distance.flat[index] <= radius or (crosses_unknown and progress.flat[index] <= 0):
                 continue
             target = xy + fwd.flat[index]*forward + left.flat[index]*lateral
             if reachable(target):
@@ -225,10 +276,19 @@ class MeasuredPivotShift:
             return None
         command = np.asarray(action['move_by_speed'])
         _, linear, angular, _, _ = limiter.body_state
-        sweeps = ((command[:2], angular[2]), (linear[:2], angular[2]), (limiter.measured[:2], limiter.measured[2]))
-        if all(_stopping_sweep_clear(planner, boxes, xy, heading, velocity, yaw_rate, limiter.linear_acceleration, self.withdrawal)
-               for velocity, yaw_rate in sweeps):
+        def can_stop(velocity, yaw_rate):
+            return _stopping_sweep_clear(planner, boxes, xy, heading, velocity, yaw_rate,
+                                         limiter.linear_acceleration, self.withdrawal)
+
+        if not can_stop(linear[:2], angular[2]) or not can_stop(limiter.measured[:2], limiter.measured[2]):
+            return None
+        if can_stop(command[:2], angular[2]):
             return command
+        # A sway can rule out the next acceleration step while a slower stride
+        # towards the station still fits. Check the actual braking command.
+        slower = limiter.preview(np.zeros(3), now)
+        if slower[2] == 0. and slower[:2] @ command[:2] > 0. and can_stop(slower[:2], angular[2]):
+            return slower
         return None
 
     def update(self, xy, heading, planner, boxes, limiter, now):

@@ -173,9 +173,7 @@ class LocalStagingControl:
         self.goal_heading=heading+wrap(goal_heading-heading)
         self.selector=LocalTurnManeuver(self.goal_heading)
         check = getattr(planner, 'measured_pivot_clear', None)
-        self.direct_pivot = (check is not None
-            and not turn_placement_clear(planner, boxes, self.origin, heading, self.goal_heading, .025)
-            and check(planner, boxes, self.origin, heading, self.goal_heading))
+        self.direct_pivot = check is not None and check(planner, boxes, self.origin, heading, self.goal_heading)
         self.pivot_heading = None
         self.pivot_shift = None
         # Near an edge the shortest arc can sweep the nose into an obstacle
@@ -183,14 +181,12 @@ class LocalStagingControl:
         if check is not None and not self.direct_pivot:
             sweep = self.goal_heading - heading
             other_end = self.goal_heading - math.copysign(2*math.pi, sweep)
-            if (abs(sweep) > math.pi/2 and not check(planner, boxes, self.origin, heading, self.goal_heading)
-                    and check(planner, boxes, self.origin, heading, other_end)):
+            if abs(sweep) > math.pi/2 and check(planner, boxes, self.origin, heading, other_end):
                 self.direct_pivot = True
                 self.goal_heading = other_end
                 self.pivot_heading = heading
         find_shift = getattr(planner, 'find_measured_pivot_shift', None)
-        needs_shift = (find_shift is not None and not self.direct_pivot
-                       and not check(planner, boxes, self.origin, heading, self.goal_heading))
+        needs_shift = check is not None and find_shift is not None and not self.direct_pivot
         if needs_shift:
             self.pivot_shift = find_shift(planner, boxes, self.origin, heading, self.goal_heading)
         if self.direct_pivot:

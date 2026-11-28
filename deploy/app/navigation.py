@@ -135,6 +135,11 @@ class DeploymentNavigationMap(OnlineNavigationMap):
                          or self.evidence.static_occupied[cell] or self.evidence.log_odds[cell] > 0.
                          or any(mask[cell] for mask in getattr(self.planner, 'mixed_box_cells', {}).values())))
 
+    def mapped_pivot_obstacle(self, cell):
+        return (self.interior is not None and self.interior[cell] and self.observed[cell]
+                and self.static_occupied[cell] and not self.local_dynamic[cell]
+                and not self.tracked_occupied[cell] and not self.global_tracked[cell])
+
     def field_box_sweep_free(self, observed_free):
         """Where the field box may slide. The robot still uses the observed walking map."""
         blocked = self._latest_static | self.static_occupied | self.local_dynamic | self.evidence.static_occupied
@@ -387,6 +392,7 @@ class NavigationEngine:
             local_hz=float(config.get('local_map_hz', 10.)), global_hz=float(config.get('global_map_hz', 1.)),
             local_radius=float(config.get('local_map_radius', 3.)))
         self.planner.unknown_with_no_returns = self.layers.unknown_with_no_returns
+        self.planner.mapped_pivot_obstacle = self.layers.mapped_pivot_obstacle
         self.layers.capture_contact_evidence = self.contact_profile is not None
         self.contact_collision = (ContactCollisionChecker(self.mapping_config, self.planner, self.contact_profile,
                                                           world_boundary=self.world_boundary)

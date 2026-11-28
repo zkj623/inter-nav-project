@@ -280,6 +280,80 @@ def test_unknown_under_rear_corner_allows_only_withdrawal_then_a_measured_turn(f
     assert MeasuredPivotShift.find(planner, [], xy, heading, goal_heading, limiter=engine.limiter) is None
 
 
+def test_scene_two_turn_with_static_cell_in_clearance_margin(field):
+    from deploy.robot.pivot import MeasuredPivotShift
+
+    engine, _, _ = field
+    planner, layers = engine.planner, engine.layers
+    xy, heading = np.array([3.69717, -.01769]), -1.17877
+    goal = heading - 2.048
+    layers.observed[:] = layers.global_observed[:] = layers.interior
+    cell = planner.cell((3.95, -.55))
+    layers._latest_static[cell] = layers.static_occupied[cell] = True
+    layers._bind_local()
+    assert not measured_pivot_clear(planner, [], xy, heading, goal)
+    shift = MeasuredPivotShift.find(planner, [], xy, heading, goal, limiter=engine.limiter)
+    assert shift is not None
+    assert np.linalg.norm(shift.target - xy) < .16
+    assert measured_pivot_clear(planner, [], shift.target, heading, goal)
+    assert not planner.free[cell]
+    toward_wall = np.array([math.cos(heading), math.sin(heading)])
+    assert not shift.withdrawal.permits(xy, heading, xy + .04*toward_wall, 0., True)
+    layers.local_window[cell] = layers.local_hits[cell] = True
+    layers.hit_time[cell] = layers.now
+    assert not shift.withdrawal.view(planner).free[cell]
+    layers.local_hits[cell] = False
+    # A measured obstacle under the physical body still prevents the maneuver.
+    closer = xy + .04*toward_wall
+    assert MeasuredPivotShift.find(planner, [], closer, heading, goal, limiter=engine.limiter) is None
+
+
+def test_recorded_sidestep_keeps_moving_through_measured_yaw_sway(field):
+    from deploy.robot.pivot import _stopping_sweep_clear
+
+    engine, _, _ = field
+    planner = engine.planner
+    xy, heading = np.array([3.667, -.11836]), -1.27078
+    planner.free[:] = True
+    for x in (3.25, 3.35, 3.45, 3.55, 3.75, 3.85, 3.95, 4.05):
+        planner.free[planner.cell((x, .35))] = False
+    velocity = np.array([.01, -.299])
+    for yaw_rate in (.064, -.064):
+        assert _stopping_sweep_clear(planner, [], xy, heading, velocity, yaw_rate, .5)
+    planner.free[planner.cell((3.25, -.15))] = False
+    assert not _stopping_sweep_clear(planner, [], xy, heading, velocity, .064, .5)
+
+
+def test_sidestep_can_slow_and_resume_toward_the_same_turn_position(field):
+    from deploy.robot.pivot import MeasuredPivotShift
+
+    engine, _, _ = field
+    planner, limiter = engine.planner, engine.limiter
+    planner.free[:] = engine.layers.interior
+    for x in (3.25, 3.35, 3.45, 3.55, 3.75, 3.85, 3.95, 4.05):
+        planner.free[planner.cell((x, .35))] = False
+    for x in (2.95, 3.35, 3.75, 3.85, 3.95):
+        planner.free[planner.cell((x, -.85))] = False
+    origin = np.array([3.67757, -.12243])
+    stage = MeasuredPivotShift.find(planner, [], origin, -1.2828, -2.9, limiter=limiter)
+    assert stage is not None
+    assert measured_pivot_clear(planner, [], stage.target, -1.2828, -2.9, drift_m=.02)
+    stage.phase = 'shift_move'
+    limiter.recovery_gate.mode = 'translation'
+    limiter.accept([.007, -.25, 0.], 1.)
+    position = np.array([3.66603, -.12153, .35])
+    linear = np.array([-.006, -.04, 0.])
+    for now, yaw_rate in [(1.1, .0711), (1.2, .0255), (1.3, .0047)]:
+        angular = np.array([0., 0., yaw_rate])
+        limiter.observe([*linear[:2], yaw_rate], now, body_state=(position, linear, angular, 0.))
+        command, detail = stage.update(position[:2], -1.2697, planner, [], limiter, now)
+        assert detail['staging_phase'] == 'shift_move' and command[2] == 0.
+        if now == 1.1:
+            assert command[1] == pytest.approx(-.20, abs=.005)
+        limiter.accept(command, now)
+    assert command[1] < -.29
+
+
 @pytest.mark.parametrize('sign', [-1., 1.])
 def test_field_turn_keeps_configured_yaw_rate_after_the_gait_starts(field, sign):
     from grutopia_extension.interactive_navigation.local_staging_control import LocalStagingControl
@@ -288,8 +362,8 @@ def test_field_turn_keeps_configured_yaw_rate_after_the_gait_starts(field, sign)
     planner = engine.planner
     planner.free[:] = True
     stage = LocalStagingControl(xy, 0., sign*1.8, planner, [], 1.)
+    assert stage.direct_pivot and stage.pivot_shift is None
     stage.phase = 'staging_turn'
-    stage.direct_pivot = True
     for tick in range(6):
         now = 1. + .1*tick
         engine.limiter.observe([0., 0., sign*.4], now)
