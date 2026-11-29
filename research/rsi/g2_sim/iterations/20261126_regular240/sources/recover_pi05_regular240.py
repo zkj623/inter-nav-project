@@ -14,7 +14,7 @@ def status(phase,**kw):
  d=dict(time=time.strftime('%FT%T'),phase=phase,**kw)
  (OUT/'status.tmp.json').write_text(json.dumps(d,indent=2));(OUT/'status.tmp.json').replace(OUT/'status.json')
  print(json.dumps(d),flush=True)
-def check(start=False,gpus=None):
+def check(start=False,gpus=None,idle=False):
  global previous,strikes
  if gpus is None:gpus=(GPU,)
  m={k:int(v.split()[0]) for k,v in (l.split(':',1) for l in Path('/proc/meminfo').read_text().splitlines())}
@@ -28,7 +28,7 @@ def check(start=False,gpus=None):
  with (OUT/'resources.jsonl').open('a') as f:f.write(json.dumps(s)+'\n')
  bad=s['available_gib']<32 or rate>20 or wait>30 or s['root_free_gib']<45 or s['data_free_gib']<100 or any(gpu[i][0]<1536 or gpu[i][1]>85 for i in gpus)
  strikes=strikes+1 if bad else 0
- if s['available_gib']<16 or strikes>=3:raise RuntimeError('RESOURCE_PRESSURE_STOP '+json.dumps(s))
+ if not idle and (s['available_gib']<16 or strikes>=3):raise RuntimeError('RESOURCE_PRESSURE_STOP '+json.dumps(s))
  if start and (s['available_gib']<64 or s['root_free_gib']<80 or any(gpu[i][0]<18000 for i in gpus)):raise RuntimeError('INSUFFICIENT_STARTUP_HEADROOM '+json.dumps(s))
  return s
 def launch(args,label,env=None):
@@ -50,8 +50,8 @@ def wait(p,timeout,gpus=None):
 def await_capacity(operation,requirements):
  deadline=time.monotonic()+12*3600
  while True:
-  current=check(gpus=())
-  ready=current['available_gib']>=64 and current['root_free_gib']>=80 and all(current['gpus'][gpu][0]>=need and current['gpus'][gpu][1]<=82 for gpu,need in requirements.items())
+  current=check(gpus=(),idle=True)
+  ready=current['available_gib']>=64 and current['root_free_gib']>=80 and current['data_free_gib']>=100 and current['swap_io_mib_s']<=20 and current['iowait_pct']<=30 and all(current['gpus'][gpu][0]>=need and current['gpus'][gpu][1]<=82 for gpu,need in requirements.items())
   if ready:return
   status('waiting_resources',operation=operation,required_free_mib=requirements,available_gib=current['available_gib'],gpu_free_mib={gpu:current['gpus'][gpu][0] for gpu in requirements})
   if time.monotonic()>deadline:raise TimeoutError('Resource wait exceeded 12 hours')
@@ -60,8 +60,8 @@ def select_roles(operation):
  global GPU,SIM_GPU
  deadline=time.monotonic()+12*3600
  while True:
-  current=check(gpus=());ranked=sorted(current['gpus'],key=lambda i:current['gpus'][i][0],reverse=True)
-  system_ok=current['available_gib']>=64 and current['root_free_gib']>=80
+  current=check(gpus=(),idle=True);ranked=sorted(current['gpus'],key=lambda i:current['gpus'][i][0],reverse=True)
+  system_ok=current['available_gib']>=64 and current['root_free_gib']>=80 and current['data_free_gib']>=100 and current['swap_io_mib_s']<=20 and current['iowait_pct']<=30
   candidates=[i for i in ranked if current['gpus'][i][1]<=82 and time.monotonic()>=gpu_cooldowns.get(i,0)]
   if system_ok and operation=='training' and any(current['gpus'][i][0]>=18000 for i in candidates):
    GPU=next(i for i in candidates if current['gpus'][i][0]>=18000)
@@ -130,10 +130,10 @@ def select_training_gpus():
  deadline=time.monotonic()+48*3600
  last_report=0
  while True:
-  current=check(gpus=())
+  current=check(gpus=(),idle=True)
   ranked=sorted(current['gpus'],key=lambda i:current['gpus'][i][0],reverse=True)
   available=[i for i in ranked if current['gpus'][i][0]>=22000 and current['gpus'][i][1]<82 and time.monotonic()>=gpu_cooldowns.get(i,0)]
-  if current['available_gib']>=64 and current['root_free_gib']>=80 and len(available)>=4:
+  if current['available_gib']>=64 and current['root_free_gib']>=80 and current['data_free_gib']>=100 and current['swap_io_mib_s']<=20 and current['iowait_pct']<=30 and len(available)>=4:
    TRAIN_GPUS=tuple(available[:4])
    status('resources_ready',operation='four_gpu_training',training_gpus=TRAIN_GPUS,free_mib={i:current['gpus'][i][0] for i in TRAIN_GPUS})
    return
@@ -154,6 +154,11 @@ try:
  physical=FAST/'g2_pi05_lora'/run
  assert (W/'checkpoints/g2_pi05_lora'/run).resolve()==physical
  for target in targets:
+  completed=W/'evaluations'/('pi05_regular240_'+str(target)+'_heldout')/'summary.json'
+  archived=W/'checkpoint_backups/pi05_focus'/(run+'_'+str(target))/'BACKUP_VERIFIED.json'
+  if completed.exists() and archived.exists() and json.loads(completed.read_text()).get('total')==12:
+   status('skipping_completed_stage',steps=target,reason='Completed 12-object evaluation and verified checkpoint backup exist')
+   continue
   for attempt in range(1,9):
    select_training_gpus()
    label=run+'_train_'+str(target)+'_recovery_'+str(attempt)
@@ -169,7 +174,7 @@ try:
     pressure='RESOURCE_PRESSURE_STOP' in str(ex) or any(x in tail for x in ['RESOURCE_EXHAUSTED','CUDA_ERROR_OUT_OF_MEMORY','out of memory'])
     if not pressure or attempt==8:raise
     strikes=0
-    current=check(gpus=())
+    current=check(gpus=(),idle=True)
     busy=[i for i in TRAIN_GPUS if current['gpus'][i][0]<22000]
     for i in busy:gpu_cooldowns[i]=time.monotonic()+300
     status('retrying_after_resource_pressure',target_steps=target,attempt=attempt,previous_gpus=TRAIN_GPUS,busy_gpus=busy,reason=str(ex),recovery='Select four currently available cards and resume latest completed checkpoint')

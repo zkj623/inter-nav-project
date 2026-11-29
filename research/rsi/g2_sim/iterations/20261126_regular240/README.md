@@ -130,3 +130,10 @@ available cards again and resumes a completed checkpoint when one exists.
 Resource retries are bounded to eight per training stage; unrelated jobs are
 never terminated. Unexpected non-resource training errors still stop for diagnosis.
 The initial recovery selection was physical GPUs 6/7/2/5, batch 8.
+
+On 2026-11-29 the idle resource wait was corrected: low host memory while
+no trainer is running keeps the supervisor waiting rather than terminating it.
+Training/evaluation children retain the original active pressure-stop thresholds.
+Startup additionally requires adequate disk capacity, low swap I/O and low
+iowait. Completed stages with all 12 evaluations and verified backups are skipped
+on supervisor restart; the latest completed live checkpoint is reused.
