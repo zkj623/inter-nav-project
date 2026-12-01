@@ -9,6 +9,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from deploy.tests.scene_fixtures import SURVEYED_ROOM, fixed_box_config
 from deploy.app.navigation import NavigationEngine
 from deploy.app.tasks import Tasks
 from deploy.perception.registered_boxes import RegisteredBoxPerception
@@ -462,10 +463,9 @@ def test_known_registry_box_keeps_map_occupancy_across_occlusion_and_goals():
 
 
 def test_approach_keeps_the_plan_through_jitter_and_invalidates_a_real_shift():
-    from deploy.app.config import load, ROOT
     from deploy.perception.box_memory import BoxMapMemory
     nav, interaction, registry = settings()
-    field = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')['interaction']
+    field = fixed_box_config()['interaction']
     interaction.update(contact_profile=field['contact_profile'], boxes=registry['boxes'], first_push=True)
     memory = BoxMapMemory()
     provider = RegisteredBoxPerception(registry, synchronous=True, box_memory=memory)
@@ -496,9 +496,8 @@ def test_approach_keeps_the_plan_through_jitter_and_invalidates_a_real_shift():
 
 @pytest.mark.parametrize('blocked', [None, 'turn', 'sidestep', 'exact_center_only'])
 def test_stopped_short_of_side_stage_checks_turn_and_centering_before_replanning(blocked, monkeypatch):
-    from deploy.app.config import ROOT, load
     from grutopia_extension.interactive_navigation.box_push_navigation import BoxState
-    config = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')
+    config = fixed_box_config()
     engine = NavigationEngine(config['navigation'], config['interaction'])
     engine.set_goal((4., 0., .32), 0.)
     engine.full_motion_feedback = True
@@ -548,9 +547,8 @@ def test_stopped_short_of_side_stage_checks_turn_and_centering_before_replanning
 
 
 def test_upper_short_end_waits_for_box_even_with_a_clear_nearby_goal():
-    from deploy.app.config import ROOT, load
     from deploy.tests.test_online_navigation import observation
-    config = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')
+    config = fixed_box_config()
     engine = NavigationEngine(config['navigation'], config['interaction'])
     packet = observation(1, position=(0., 0., .32), points=[(.8, 0., .03)])
     packet.update(body_linear_velocity=np.zeros(3), body_angular_velocity=np.zeros(3))
@@ -563,7 +561,7 @@ def test_upper_short_end_waits_for_box_even_with_a_clear_nearby_goal():
 
     # Re-entering the same goal after an interrupted contact must not skip
     # the required displacement measurement or announce goal success.
-    engine.trial_used = True
+    engine.stroke_dispatched = True
     engine.set_goal((.1, 0., .32), 2.)
     engine.update(packet, 2.1)
     assert engine.status == 'failed'
@@ -571,11 +569,10 @@ def test_upper_short_end_waits_for_box_even_with_a_clear_nearby_goal():
 
 
 def test_first_push_dispatch_review_and_same_goal_replan():
-    from deploy.app.config import load, ROOT
     from deploy.interaction.first_push import FirstPushSkill
     from deploy.perception.box_memory import BoxMapMemory
     nav, interaction, registry = settings()
-    field = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')['interaction']
+    field = fixed_box_config()['interaction']
     interaction.update(contact_profile=field['contact_profile'], boxes=registry['boxes'], first_push=True)
     memory = BoxMapMemory()
     provider = RegisteredBoxPerception(registry, synchronous=True, box_memory=memory)
@@ -605,7 +602,7 @@ def test_first_push_dispatch_review_and_same_goal_replan():
         skill.engage_box_position = skill.initial_box.copy()
         skill.state, skill.contact_started = 'engage', t
         engine.execution.start('B1', t)
-        engine.trial_used = True
+        engine.stroke_dispatched = True
         for i in range(3, 7):
             offset = min(.045, (i-2)*.012)
             obs, t, boxes, recognition = measure(i, offset*skill.direction)
@@ -623,9 +620,9 @@ def test_first_push_dispatch_review_and_same_goal_replan():
         assert engine.trial_report['reason'] == 'first_push_observed'
         assert engine.trial_report['first_push']['displacement_m'] == pytest.approx(.045, abs=.01)
         assert engine.goal == goal and engine.phase == 'decide' and engine.passage is None
-        assert engine.trial_used and not engine.execution.active
+        assert engine.stroke_dispatched and not engine.execution.active
         engine.set_goal((.3, 1., .4), t)
-        assert engine.trial_used
+        assert engine.stroke_dispatched
     finally:
         provider.close()
 
@@ -633,9 +630,11 @@ def test_first_push_dispatch_review_and_same_goal_replan():
 @pytest.mark.parametrize('from_memory,initial_error_deg,face_mode',
                          [(False, None, None), (True, None, None), (True, 12., None),
                           (True, None, 'upper_short_end'), (True, 4.8, 'upper_short_end'),
-                          (True, 6.7, 'upper_short_end'), (True, 4.8, 'auto'), (True, 4.8, 'auto_retry')],
+                          (True, 6.7, 'upper_short_end'), (True, 4.8, 'auto'), (True, 4.8, 'auto_retry'),
+                          (True, 4.8, 'auto_rotated'), (True, 4.8, 'auto_frontier')],
                          ids=['visible_face', 'remembered_face', 'imperfect_contact_pose', 'upper_short_end',
-                              'lid_only', 'lid_only_settled_at_6_7_deg', 'auto_long_face', 'auto_reselect_after_boundary_veto'])
+                              'lid_only', 'lid_only_settled_at_6_7_deg', 'auto_long_face', 'auto_reselect_after_boundary_veto',
+                              'auto_rotated_away_from_start', 'auto_push_to_explore'])
 def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory, initial_error_deg, face_mode, monkeypatch):
     from deploy.app.config import ROOT, load
     from deploy.interaction.config import tracking_config
@@ -646,8 +645,11 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
     upper_end = face_mode == 'upper_short_end'
     timed = face_mode is not None
     retry = face_mode == 'auto_retry'
-    preset = 'box_30x80x30_auto_face.yaml' if face_mode == 'auto' or retry else 'box_30x80x30.yaml'
-    config = load(interaction_path=ROOT/'configs'/preset)
+    auto = timed and not upper_end
+    if retry:
+        config = load(SURVEYED_ROOM, interaction_path=ROOT/'configs/interaction.yaml')
+    else:
+        config = load() if auto else fixed_box_config()
     field = config['interaction']
     if not timed:
         field = dict(field, first_push_face=None)
@@ -672,12 +674,35 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
                                        world_boundary=engine.world_boundary)
     # Prior scans surveyed the empty floor. Live synthetic returns below describe
     # the two faces of the registered carton, with its 80 cm side along Y.
+    if engine.expanding_map:
+        engine._include_map_bounds((-6., -6.), (8., 6.))
     layers = engine.layers
     layers.observed[layers.interior] = True
     layers.evidence.log_odds[layers.interior] = -4.
-    if engine.auto_face:
+    frontier = face_mode == 'auto_frontier'
+    if frontier:
+        # The survey covered this corridor, with measured walls around it.
+        # Unknown space outside the building is not an observation target.
+        bottom, left = engine.planner.cell((-1.25, -2.65))
+        top, right = engine.planner.cell((5.05, .95))
+        room = np.s_[bottom:top+1, left:right+1]
+        layers.observed[:] = False
+        layers.observed[room] = True
+        walls = layers.evidence.static_occupied
+        walls[[bottom, top], left:right+1] = True
+        walls[bottom:top+1, [left, right]] = True
+        row, door = engine.planner.cell((2.05, -.35))
+        stub = engine.planner.cell((2.05, -1.25))[0]
+        view_row, discover = engine.planner.cell((4.05, -.85))
+        layers.observed[bottom+1:view_row, discover:right] = False
+        layers.evidence.static_occupied[row, door:right+1] = True
+        layers.evidence.static_occupied[bottom:stub+1, door] = True
+        corner, column = engine.planner.cell((2.95, -1.25))
+        layers.evidence.static_occupied[corner:row+1, column] = True
+        layers._latest_static[:] = layers.evidence.static_occupied
+    elif engine.auto_face:
         # The survey covers the approach. The far side is observed after the push.
-        layers.observed[:, engine.planner.cell((3., 0.))[1]:] = False
+        layers.observed[:, engine.planner.cell((4.6, 0.))[1]:] = False
     layers.refresh_global(reason='surveyed_room')
     layers._bind_local()
     evidence = engine.contact_collision.evidence
@@ -689,6 +714,17 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
     # timed cases forward maps to world -Y, across the route to the goal.
     frame = np.array([[0., 1.], [-1., 0.]]) if timed else np.eye(2)
     offset = np.array([2., .24]) if timed else np.zeros(2)
+    timed_goal = (2.03, -.73) if auto else (4., 0.)
+    if frontier:
+        timed_goal = (4.15, -1.16)
+    if face_mode == 'auto_rotated':
+        angle = np.deg2rad(20.)
+        turn = np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
+        old_center = offset + frame @ center
+        new_center = old_center + [1.4, .1]
+        frame = turn @ frame
+        offset = new_center - frame @ center
+        timed_goal = tuple(new_center + turn @ (timed_goal - old_center))
     initial = center.copy()
     # The field failure started at the standing point, still 67° off the face.
     pose = np.array([center[0]-depth/2-.72 if from_memory else .05, -.59, .311])
@@ -760,7 +796,7 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
             scan_pose[:2] = offset + frame @ scan_pose[:2]
             origin[:2] = offset + frame @ origin[:2]
             points[:, :2] = offset + points[:, :2] @ frame.T
-            world_yaw = yaw - (np.pi/2 if timed else 0.)
+            world_yaw = yaw + np.arctan2(frame[1, 0], frame[0, 0])
             obs = dict(position=scan_pose, orientation=np.array([np.cos(world_yaw/2), 0., 0., np.sin(world_yaw/2)]),
                        velocity=velocity.copy(), body_linear_velocity=np.array([*velocity[:2], 0.]),
                        body_angular_velocity=np.array([0., 0., velocity[2]]), lidar_captured_at=now,
@@ -779,9 +815,9 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
                 engine.observe(obs, now, boxes)
                 continue
             if i == 3:
-                engine.set_goal((4., 0., .31) if timed else (2.4, -.75, .31), now)
+                engine.set_goal((*timed_goal, .31) if timed else (2.4, -.75, .31), now)
             previous_phase = engine.phase
-            if timed and previous_phase == 'timed_push' and not engine.trial_used:
+            if timed and previous_phase == 'timed_push' and not engine.stroke_dispatched:
                 # Deliver the previous tick's successful SDK move. Playback of the
                 # actual worker below independently checks this same command.
                 lease = engine.interaction_command
@@ -792,14 +828,14 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
             velocity = engine.update(obs, now, boxes, recognition)
             if retry and engine.rejected_push_faces:
                 assert engine.status == 'running' and engine.result is None
-                assert not engine.execution.active and not engine.trial_used and engine.interaction_command is None
+                assert not engine.execution.active and not engine.stroke_dispatched and engine.interaction_command is None
                 if previous_phase == 'skill':
                     np.testing.assert_array_equal(velocity, np.zeros(3))
                     assert engine.phase == 'decide' and engine.skill is None
                     assert engine.events[-1]['reason'] == 'robot_push_outside_world_boundary'
                 if engine.box_approach is not None:
                     alternate = engine.box_approach
-                    assert engine.goal[:2] == (4., 0.) and alternate.box_id == pinned.box_id
+                    assert engine.goal[:2] == timed_goal and alternate.box_id == pinned.box_id
                     assert np.dot(alternate.direction, pinned.direction) < .1
                     assert alternate.remaining_route_m > 0 and alternate.approach_path
                     np.testing.assert_array_equal(velocity, np.zeros(3))
@@ -814,7 +850,7 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
                 assert engine.layers.last_scan == engine.contact_collision.last_scan == i
                 assert velocity[0] > 0. and engine.phase == 'timed_push'
             if engage_frame is not None and i == engage_frame[0] + 2:
-                assert velocity[0] > 0. and engine.trial_used
+                assert velocity[0] > 0. and engine.stroke_dispatched
             if pinned is None and engine.box_approach is not None:
                 pinned = engine.box_approach
             if engine.box_approach is not None:
@@ -831,7 +867,7 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
             if engine.phase == 'skill':
                 assert engine.skill.plan is pinned
                 assert engine.planner.motion_backend.profile == engine.contact_profile
-                if boxes and not engine.trial_used:
+                if boxes and not engine.stroke_dispatched:
                     precontact_fits_y.append(boxes[0].xy[1])
                 if lid_only and engine.skill.state == 'align_lateral' and velocity is not None:
                     centered_from_lid |= abs(velocity[1]) > .02
@@ -870,7 +906,7 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
         expected = .40 * 4 / 3 if timed else TRIAL_DISTANCE_M
         assert pinned.push_distance == pytest.approx(expected)
         if timed:
-            assert engine.phase == 'post_push_reobserve' and engine.trial_used
+            assert engine.phase == 'post_push_reobserve' and engine.stroke_dispatched
             assert engine.trial_report['reason'] == 'timed_push_released'
             assert engine.trial_report['first_push']['displacement_m'] is None
             assert engine.trial_report['actual_push_distance_m'] is None
@@ -886,7 +922,7 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
             displacement = engine.trial_report['first_push']['displacement_m']
             assert .02 <= displacement <= expected + .03
             assert displacement == pytest.approx(center[0]-initial[0], abs=.008)
-            assert not engine.trial_used and engine.phase == 'decide'
+            assert not engine.stroke_dispatched and engine.phase == 'decide'
         assert contact_request
         aligned = next(e for e in engine.events if e['event'] == 'box_face_aligned')
         confirmed = next(e for e in engine.events if e['event'] == 'box_face_confirmed')
@@ -898,12 +934,17 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
                     (stop_at, dict(op='stop', reason='interaction_completed'))]
         if timed:
             nav_start = now + .12
-            layers.observed[layers.interior] = True
+            if auto:
+                # The surveyed footprint is stale until a new scan covers it.
+                assert not layers.global_observed[engine.planner.cell(pinned.initial_xy)]
+            if not frontier:
+                layers.observed[layers.interior] = True
             sequence.append((nav_start, dict(op='arm')))
             lidar = obs['sensors']['lidar']
             nav_pose, nav_yaw = engine.position.copy(), engine.heading
             command = np.zeros(3)
-            for step in range(100):
+            resumed = explored_after_push = False
+            for step in range(400):
                 t = nav_start + step*.1
                 c, s = np.cos(nav_yaw), np.sin(nav_yaw)
                 axes = np.array([[c, -s], [s, c]])
@@ -914,15 +955,42 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
                              body_angular_velocity=[0., 0., command[2]], lidar_captured_at=t,
                              sensors={'lidar': dict(lidar, physics_step=i+1+step,
                                                     position=nav_pose + np.r_[axes @ mount[:2], mount[2]])})
+                if frontier:
+                    # Scan surveyed floor in the opened doorway. Once the robot
+                    # explores there, its next view reaches into the unseen room.
+                    x_limit = 4.95 if explored_after_push and nav_pose[0] > 2.2 else 3.7
+                    x, y = np.meshgrid(np.arange(.8, x_limit, .08), np.arange(-2.55, .85, .08))
+                    floor = np.c_[x.ravel(), y.ravel(), np.full(x.size, .01)]
+                    origin = fresh['sensors']['lidar']['position']
+                    rays = origin + (floor[:, None, :] - origin)*np.linspace(0., 1., 70)[None, :, None]
+                    resolution = engine.planner.resolution
+                    rows = ((rays[:, :, 1] - engine.planner.limits[1][0])/resolution).astype(int)
+                    cols = ((rays[:, :, 0] - engine.planner.limits[0][0])/resolution).astype(int)
+                    blocked = layers.evidence.static_occupied[rows, cols]
+                    local_xy = (rays[:, :, :2] - (offset + frame @ center)) @ frame
+                    blocked |= ((abs(local_xy[:, :, 0]) <= depth/2) & (abs(local_xy[:, :, 1]) <= width/2)
+                                & (rays[:, :, 2] <= .30))
+                    fresh['sensors']['lidar']['pointcloud'] = floor[~blocked.any(axis=1)]
                 command = engine.update(fresh, t, boxes, recognition)
-                assert engine.goal[:2] == (4., 0.) and engine.interaction_command is None
+                if frontier and engine.decision.get('kind') == 'explore':
+                    explored_after_push = True
+                assert engine.goal[:2] == timed_goal and engine.interaction_command is None
+                if auto and engine.result:
+                    break
                 assert command is not None, engine.result
                 writer.submit(command, t, t+.25)
                 sequence.append((t, writer.pipe.sent[-1]))
                 if engine.phase == 'navigate' and np.linalg.norm(command[:2]) > .01:
-                    break
-            assert engine.decision['reason'] == 'post_push_route_observed'
-            assert engine.phase == 'navigate' and np.linalg.norm(command[:2]) > .01
+                    resumed = True
+                    if not auto:
+                        break
+            assert resumed
+            if frontier:
+                assert explored_after_push
+            if auto:
+                assert engine.result and engine.result['reason'] == 'goal_reached_and_stopped', (nav_pose, timed_goal, engine.phase, engine.decision, command)
+            else:
+                assert engine.decision['reason'] == 'post_push_route_observed'
         reports, moves = run_worker(monkeypatch, sequence, worker_control=config['runtime']['control'])
         if timed:
             assert any(t >= nav_start and np.linalg.norm(v[:2]) > .005 for t, v in moves)
@@ -936,7 +1004,7 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
             assert planned['velocity'][0] == pytest.approx(.35)
             assert sent['velocity'][0] == pytest.approx(config['runtime']['control']['field_push_launch_speeds'][pinned.box_id])
         engine.push_speed_sent(sent['object_id'])
-        assert engine.trial_used
+        assert engine.stroke_dispatched
         assert sent['object_id'] == pinned.box_id and sent['worker_at'] > confirmed['time_s']
         assert 0 < sent['velocity'][0] <= field['contact_profile']['push_max_mps']
         assert any(t == sent['worker_at'] and np.array_equal(v, sent['velocity']) for t, v in moves)
@@ -967,10 +1035,11 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
                 assert turned and .50 <= max(turn_rates) <= field['contact_profile']['max_yaw_rps']
             assert sum(event.get('event') == 'decision' and event.get('kind') == 'push'
                        for event in engine.events) == 1
-        if face_mode == 'auto':
-            np.testing.assert_allclose(pinned.direction, [0., -1.], atol=.03)
+        if auto:
+            np.testing.assert_allclose(pinned.direction, frame[:, 0], atol=.03)
             assert abs(np.dot(pinned.direction, pinned.long_axis)) < .03
-            assert any(event.get('reason') == 'automatic_face_approach' for event in engine.events)
+            assert any(event.get('reason') == ('push_to_open_frontier' if frontier else 'automatic_face_approach')
+                       for event in engine.events)
         elif upper_end:
             np.testing.assert_allclose(pinned.direction, [0., -1.], atol=.03)
             assert pinned.approach_xy[1] > pinned.initial_xy[1]

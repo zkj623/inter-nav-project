@@ -25,10 +25,6 @@ def configure(config, payload, directory, *, registry_path=None):
     for name in ('tracking_enabled', 'geometry_verified', 'first_push'):
         if type(result[name]) is not bool:
             raise ValueError(f'interaction.{name} must be boolean')
-    # Older field presets predate the explicit face. An explicit null still opts out.
-    if (result['first_push'] and 'first_push_face' not in payload and registry_path is not None
-            and Path(registry_path).name == 'box_30x80x30.yaml'):
-        result['first_push_face'] = 'upper_short_end'
     if result['first_push_face'] is not None and (
             not result['first_push'] or result['first_push_face'] not in ('upper_short_end', 'auto')):
         raise ValueError('first_push_face requires first_push mode and either auto or upper_short_end')
@@ -60,8 +56,10 @@ def configure(config, payload, directory, *, registry_path=None):
         # Preserve only tracker knobs here; registration remains explicit.
         result['tracking'] = {k: v for k, v in validated.items()
                               if k not in ('boxes', 'geometry_verified', 'registry_reference', 'use_box_top', 'any_face_top')}
-        xlim, ylim = nav['mapping']['x_limits'], nav['mapping']['y_limits']
         for row in validated['boxes']:
+            if isinstance(row['search_region'], str) or nav.get('expand_map'):
+                continue
+            xlim, ylim = nav['mapping']['x_limits'], nav['mapping']['y_limits']
             x0, x1, y0, y1 = row['search_region']
             if nav.get('world_boundary'):
                 x0, x1 = max(x0, xlim[0]), min(x1, xlim[1])
@@ -105,9 +103,7 @@ def configure(config, payload, directory, *, registry_path=None):
         if result['first_push_face'] is not None:
             speed = result['timed_push_speed_mps']
             if speed is None:
-                # Older field presets can also omit the timed push speed.
-                field_preset = registry_path is not None and Path(registry_path).name == 'box_30x80x30.yaml'
-                speed = min(.50, planner_limits['max_vx'], control['max_vx']) if field_preset else profile.push_max_mps
+                speed = profile.push_max_mps
             if type(speed) not in (float, int) or not 0. < speed <= min(.50, planner_limits['max_vx'], control['max_vx']):
                 raise ValueError('timed_push_speed_mps exceeds the fixed-face or navigation speed limits')
             result['timed_push_speed_mps'] = speed
@@ -148,10 +144,18 @@ def box_window_config(config):
     return tracking
 
 
+def box_observation_boundary(config):
+    nav = config['navigation']
+    boundary = WorldBoundary.from_navigation(nav)
+    if boundary is None and not nav.get('expand_map') and any(isinstance(row['search_region'], str) for row in config['interaction']['boxes']):
+        boundary = WorldBoundary(tuple(nav['mapping']['x_limits']), tuple(nav['mapping']['y_limits']))
+    return boundary
+
+
 def create_perception(config, *, synchronous=False, box_memory=None):
     settings = config['interaction']
     if not (settings['tracking_enabled'] or config['navigation']['interaction_enabled']):
         return None
     from deploy.perception.registered_boxes import RegisteredBoxPerception
     return RegisteredBoxPerception(tracking_config(settings), synchronous=synchronous, box_memory=box_memory,
-                                   world_boundary=WorldBoundary.from_navigation(config['navigation']))
+                                   world_boundary=box_observation_boundary(config))

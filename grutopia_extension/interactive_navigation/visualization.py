@@ -376,7 +376,7 @@ class InteractionVideoRecorder:
         self.frame_count += 1
 
     def _render_pointcloud(
-        self, step, state, interaction_observation, mapping_runtime, robot_observation, *, height_range=(0.1, 0.8),
+        self, step, state, interaction_observation, mapping_runtime, robot_observation, *, height_range=(0.1, 0.8), slice_height=True,
     ):
         """Render a perspective point cloud with a camera following the robot."""
         fused_map = mapping_runtime.map
@@ -417,13 +417,12 @@ class InteractionVideoRecorder:
             ))
             valid = (
                 np.isfinite(local).all(axis=1)
-                & (points[:, 2] >= z_min)
-                & (points[:, 2] <= z_max)
                 & (np.abs(local[:, 0]) <= 7.0)
                 & (np.abs(local[:, 1]) <= 6.0)
-                & (local[:, 2] >= -0.8)
-                & (local[:, 2] <= 2.2)
             )
+            if slice_height:
+                valid &= ((points[:, 2] >= z_min) & (points[:, 2] <= z_max)
+                          & (local[:, 2] >= -0.8) & (local[:, 2] <= 2.2))
             local = local[valid]
             point_heights = points[valid, 2]
             point_count = len(local)
@@ -458,7 +457,7 @@ class InteractionVideoRecorder:
             rows = screen_y[visible].astype(int)
             point_heights = point_heights[visible]
             height_values = np.clip(
-                ((point_heights - z_min) / (z_max - z_min) * 255).astype(np.uint8),
+                np.clip((point_heights - z_min) / (z_max - z_min) * 255, 0, 255).astype(np.uint8),
                 0, 255,
             ).reshape(-1, 1)
             colors = (cv2.applyColorMap(height_values, cv2.COLORMAP_VIRIDIS).reshape(-1, 3)

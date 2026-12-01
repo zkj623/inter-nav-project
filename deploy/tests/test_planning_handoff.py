@@ -165,7 +165,7 @@ def test_post_push_wait_keeps_writer_stopped_until_the_goal_route_is_observed(ru
     goal = engine.goal
     token = run.hold()
     run.feedback('stopped', token)
-    engine.upper_short_end = engine.trial_used = True
+    engine.upper_short_end = engine.stroke_dispatched = True
     engine.trial_report = {'reason': 'timed_push_released'}
     path = engine.planner.path
     with monkeypatch.context() as patch:

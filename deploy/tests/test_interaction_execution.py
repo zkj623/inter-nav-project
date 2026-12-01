@@ -331,13 +331,13 @@ def test_field_scan_expiry_keeps_the_aligned_trial_until_a_post_stop_fit(run, mo
     engine.layers.decision = {'kind': 'push'}
     skill = engine.skill = SimpleNamespace(plan=SimpleNamespace(box_id='B1', direction=(0., -1.)),
                                           state='engage', resume_after=None)
-    engine.trial_used = False
+    engine.stroke_dispatched = False
     start = run.clock[0]
     current = run.sample(.01)
     controller.step(current, run.clock[0])
     identity, deadline = engine.execution.identity, engine.execution.deadline
     controller.motion_events([dict(kind='command_ack', accepted=True, state='active')])
-    assert not engine.trial_used
+    assert not engine.stroke_dispatched
     sent = dict(event='push_speed_sent', state='active', object_id='B1', velocity=[.02, 0., 0.])
     if already_sent:
         controller.motion_events([sent])
@@ -377,8 +377,8 @@ def test_field_scan_expiry_keeps_the_aligned_trial_until_a_post_stop_fit(run, mo
     assert engine.skill is skill and engine.phase == 'skill'
     assert engine.execution.identity == identity and engine.execution.deadline == deadline
     assert len(fixture.packets) == 2 and fixture.packets[-1]['velocity'][0] > 0
-    assert engine.trial_used is already_sent
+    assert engine.stroke_dispatched is already_sent
     controller.motion_events([sent, sent])
-    assert engine.trial_used
+    assert engine.stroke_dispatched
     engine.cancel()
-    assert engine.trial_used
+    assert engine.stroke_dispatched

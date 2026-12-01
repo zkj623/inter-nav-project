@@ -23,6 +23,10 @@ def check_observation(snapshot, now, robot, control, mapping, camera=False, *, m
     w, x, y, z = snapshot.observation['orientation']
     if 1-2*(x*x+y*y) < math.cos(math.radians(control['max_tilt_degrees'])):
         raise ValueError('Excessive body tilt')
+    if not np.isfinite(p).all():
+        raise ValueError('Invalid robot position')
+    if mapping is None or ('x_limits' not in mapping and 'y_limits' not in mapping):
+        return
     xlim, ylim = mapping['x_limits'], mapping['y_limits']
     margin = mapping['robot_radius']
     if not (xlim[0]+margin < p[0] < xlim[1]-margin and ylim[0]+margin < p[1] < ylim[1]-margin):

@@ -3,6 +3,7 @@ from copy import deepcopy
 import yaml
 import pytest
 
+from deploy.tests.scene_fixtures import SURVEYED_ROOM
 from deploy.app.config import load
 from deploy.interaction.config import create_perception
 from deploy.tests.test_interaction_execution import profile
@@ -10,7 +11,7 @@ from deploy.tests.test_registered_boxes import config as tracking_config
 
 
 def configured(tmp_path, *, active=False):
-    data = load()
+    data = load(SURVEYED_ROOM)
     tracking = tracking_config()
     data['navigation']['interaction_enabled'] = active
     data['interaction'].update(source='registered_box_lidar', tracking_enabled=True,
@@ -98,17 +99,18 @@ def test_contact_limits_cannot_exceed_navigation_or_writer(tmp_path):
         write(tmp_path, data)
 
 
-def test_no_tracking_worker_with_default_navigation_configuration():
-    assert create_perception(load()) is None
+def test_deployment_starts_with_registered_lidar_tracking():
+    perception = create_perception(load(), synchronous=True)
+    assert perception is not None
+    perception.close()
 
 
-def test_missing_optional_interaction_file_keeps_plain_navigation(tmp_path):
-    data = load()
+def test_missing_registration_reports_incomplete_deployment(tmp_path):
+    data = load(SURVEYED_ROOM)
     for name in ('robot', 'navigation', 'runtime'):
         (tmp_path/f'{name}.yaml').write_text(yaml.safe_dump(data[name]))
-    loaded = load(tmp_path)
-    assert loaded['interaction']['source'] == 'registered_box_lidar'
-    assert create_perception(loaded) is None
+    with pytest.raises(FileNotFoundError, match='interaction.yaml'):
+        load(tmp_path)
 
 
 def test_no_opaque_control_caps_can_override_the_measured_profile(tmp_path):
@@ -122,20 +124,19 @@ def test_no_opaque_control_caps_can_override_the_measured_profile(tmp_path):
     assert 'timed_push_speeds' not in loaded['runtime']['control']
 
 
-def test_preserved_field_preset_uses_scoped_stroke_speed(tmp_path):
+def test_field_registration_uses_scoped_stroke_speed(tmp_path):
     from deploy.app.config import ROOT
     import shutil
     for name in ('navigation', 'runtime', 'robot', 'go2_first_push'):
         shutil.copyfile(ROOT/'configs'/f'{name}.yaml', tmp_path/f'{name}.yaml')
-    path = tmp_path/'box_30x80x30.yaml'
+    path = tmp_path/'interaction.yaml'
     field = yaml.safe_load((ROOT/'configs'/path.name).read_text())
     del field['timed_push_speed_mps']
-    del field['first_push_face']
     path.write_text(yaml.safe_dump(field))
     cfg = load(tmp_path, interaction_path=path)
     control = cfg['runtime']['control']
-    assert cfg['interaction']['timed_push_speed_mps'] == .50
-    assert control['timed_push_speeds'] == {'box-1': .50}
+    assert cfg['interaction']['timed_push_speed_mps'] == .20
+    assert control['timed_push_speeds'] == {'box-1': .20}
     assert control['contact_limits']['max_vx'] == control['field_push_launch_speeds']['box-1'] == .20
     field['timed_push_speed_mps'] = .25
     path.write_text(yaml.safe_dump(field))
@@ -146,8 +147,8 @@ def test_preserved_field_preset_uses_scoped_stroke_speed(tmp_path):
         load(tmp_path, interaction_path=path)
 
 
-@pytest.mark.parametrize('task_args', [[], ['--task', 'navigate', '--goal', '0', '2', '--box-window'],
-                                       ['--box-window', '--realtime']])
+@pytest.mark.parametrize('task_args', [[], ['--task', 'navigate', '--goal', '0', '2'],
+                                       ['--realtime']])
 def test_actual_cli_replays_registered_clouds_and_records_pose_without_sdk(tmp_path, task_args):
     import json
     import subprocess
@@ -178,7 +179,7 @@ def test_actual_cli_replays_registered_clouds_and_records_pose_without_sdk(tmp_p
     records = [json.loads(line) for line in (summary.parent/'events.jsonl').read_text().splitlines()]
     deliveries = [event for event in records if event['event'] == 'perception_result']
     assert any(row['valid'] and row['object_id'] == 'B1' for event in deliveries for row in event['detections'])
-    if '--box-window' in task_args:
+    if '--task' in task_args or '--realtime' in task_args:
         assert any(event['event'] == 'box_window_result' for event in records)
     if '--realtime' in task_args:
         assert result['realtime']['input_packets'] == result['decisions'] == 4

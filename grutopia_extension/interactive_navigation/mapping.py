@@ -22,7 +22,7 @@ class MappingConfig:
     grid_resolution: float = 0.10
     voxel_size: float = 0.10
     obstacle_height: Tuple[float, float] = (0.12, 1.80)
-    point_height: Tuple[float, float] = (-0.25, 2.75)
+    point_height: Optional[Tuple[float, float]] = (-0.25, 2.75)
     robot_radius: float = 0.18
     obstacle_inflation_radius: Optional[float] = None
     static_obstacle_inflation_radius: Optional[float] = None
@@ -166,8 +166,9 @@ class VoxelPointCloudMap:
         if source not in self._SOURCE_BITS:
             raise ValueError(f'unknown point source: {source}')
         valid = np.isfinite(points).all(axis=1)
-        valid &= points[:, 2] >= self.config.point_height[0]
-        valid &= points[:, 2] <= self.config.point_height[1]
+        if self.config.point_height is not None:
+            valid &= points[:, 2] >= self.config.point_height[0]
+            valid &= points[:, 2] <= self.config.point_height[1]
         points = points[valid]
         if colors is not None:
             colors = np.asarray(colors).reshape(-1, 3)[valid]

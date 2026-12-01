@@ -97,14 +97,14 @@ def render_navigation_map(scene, size=720):
     return frame
 
 
-def render_follow_cloud(points, position, orientation, size=720, height_range=CLOUD_HEIGHT):
+def render_follow_cloud(points, position, orientation, size=720, height_range=CLOUD_HEIGHT, *, slice_height=True):
     renderer = InteractionVideoRecorder.__new__(InteractionVideoRecorder)
     renderer.map_size, renderer.map_plot_width = (1280, 720), 1000
     renderer._map_viewport = (0, 36, 1000, 684)
     runtime = SimpleNamespace(map=SimpleNamespace(voxels=SimpleNamespace(points=lambda: np.asarray(points))))
     observation = SimpleNamespace(robot_position=np.asarray(position))
     frame = renderer._render_pointcloud(0, 'display history', observation, runtime, {'orientation': orientation},
-                                        height_range=height_range)
+                                        height_range=height_range, slice_height=slice_height)
     if size != 720:
         frame = cv2.resize(frame, (round(size*1280/720), size), interpolation=cv2.INTER_AREA)
     return frame

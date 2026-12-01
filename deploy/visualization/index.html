@@ -47,7 +47,7 @@ button{border:1px solid #cbd4da;background:#fff;color:#405461;padding:4px 10px;b
 const $=id=>document.getElementById(id), canvas=$('cloud'), ctx=canvas.getContext('2d');
 const boxMap=new BoxMapOverlay($('boxMap'),renderWindowStatus);
 let data=null, yaw=-.75, pitch=.7, scale=42, center=[0,0,0], pan=[0,0], drag=null, autoFit=false, offline=true;
-let follow=true, heightSlice=true;
+let follow=true, heightSlice=null;
 let pollTimer=null, polling=false, cameraPose=null, cameraZoom=1;
 const fallbackColors=['#440154','#3b528b','#21918c','#5ec962','#fde725'];
 // Camera in robot coordinates: 3.2 m behind, 2.7 m above the base;
@@ -88,7 +88,7 @@ function draw(){const box=canvas.getBoundingClientRect(),w=box.width,h=box.heigh
  $('viewMode').textContent=follow?(cameraPose?(offline||!data?.pose_overlay?poseNotice:''):'等待位姿，暂示全图'):'';
  canvas.title=follow?'滚轮缩放':'拖动旋转 · 滚轮缩放 · Shift + 拖动平移';
  $('reset').setAttribute('aria-pressed',String(follow));$('fit').setAttribute('aria-pressed',String(autoFit));
- const calibrated=!!data?.cloud?.ground_relative_z, sliced=heightSlice&&calibrated;
+ const calibrated=!!data?.cloud?.ground_relative_z, sliced=(heightSlice??Number.isFinite(data?.cloud?.style?.point_ceiling))&&calibrated;
  const style=data?.cloud?.style, [zmin,zmax]=style?.height_range||[.10,.28];
  const cm=z=>Math.round(100*z)+' cm';
  $('zMin').textContent=cm(zmin);$('zMax').textContent=cm(zmax);
@@ -109,7 +109,7 @@ function draw(){const box=canvas.getBoundingClientRect(),w=box.width,h=box.heigh
    if(!p.every(Number.isFinite)||(calibrated&&Number.isFinite(style?.point_ceiling)&&p[2]>style.point_ceiling)||
       (sliced&&(p[2]<zmin||p[2]>zmax)))return false;
    if(follow&&cameraPose){const dx=p[0]-cameraPose.position[0],dy=p[1]-cameraPose.position[1],dz=p[2]-cameraPose.position[2],c=Math.cos(cameraPose.yaw),s=Math.sin(cameraPose.yaw);
-    if(Math.abs(dx*c+dy*s)>7||Math.abs(-dx*s+dy*c)>6||dz<-.8||dz>2.2)return false;}
+    if(Math.abs(dx*c+dy*s)>7||Math.abs(-dx*s+dy*c)>6||(Number.isFinite(style?.point_ceiling)&&(dz<-.8||dz>2.2)))return false;}
    return true;
   }).map(p=>{let s=project(p,w,h);s.push(p[2]);return s;}).filter(p=>p[0]>=0&&p[0]<w&&p[1]>=0&&p[1]<h).sort((a,b)=>b[2]-a[2]);
   $('cloudMeta').textContent=data.cloud.accumulated?`历史点云：${data.cloud.count} 个体素 · 当前视图 ${pts.length} 点 · 通行判断见实时地图`:'未标定 · 当前帧点云';
@@ -129,7 +129,7 @@ function draw(){const box=canvas.getBoundingClientRect(),w=box.width,h=box.heigh
   for(const [v,c,label] of axes){const end=center.map((x,i)=>x+v[i]);line(center,end,c);const p=project(end,w,h);if(Number.isFinite(p[0])){ctx.fillStyle=c;ctx.fillText(label,p[0]+5,p[1]-5);}}}
 }
 $('mapSize').onclick=()=>{const expanded=$('mapImage').closest('.panel').classList.toggle('expanded');$('mapSize').setAttribute('aria-pressed',String(expanded));$('mapSize').textContent=expanded?'双图并排':'放大地图';};
-$('heightBand').onclick=()=>{heightSlice=!heightSlice;draw();};
+$('heightBand').onclick=()=>{heightSlice=$('heightBand').getAttribute('aria-pressed')!=='true';draw();};
 $('fit').onclick=()=>{autoFit=true;follow=false;draw();};
 $('reset').onclick=()=>{autoFit=false;cameraZoom=1;follow=true;draw();};
 $('top').onclick=()=>{pitch=Math.PI/2;yaw=0;$('fit').click();};
@@ -238,7 +238,7 @@ async function poll(){if(polling)return;polling=true;clearTimeout(pollTimer);$('
   if(trial){
    const moved=trial.first_push?.displacement_m;
    const outcome=trial.reason==='timed_push_released'?'推箱动作结束，已交回导航':trial.reason==='first_push_observed'?'已确认移动':trial.reason==='first_push_waiting_for_final_scan'?'等待箱面复测':'未确认沿推向移动';
-   details.push('首次短推 · '+outcome+(Number.isFinite(moved)?' · 沿推向 '+(100*moved).toFixed(1)+' cm':''));
+   details.push('最近一次推箱 · '+outcome+(Number.isFinite(moved)?' · 沿推向 '+(100*moved).toFixed(1)+' cm':''));
   }
   $('interaction').textContent=details.join('\n');
   const choices={recover:'正在脱离膨胀区',navigate:'沿路线走',push:'已选择推箱',explore:'正在探路',wait:'等待可走的路',failed:'找不到可走的路'};

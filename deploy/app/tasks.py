@@ -6,7 +6,7 @@ import numpy as np
 from .navigation import NavigationEngine
 
 
-BOX_SCAN_WAITS = {'waiting_for_field_scan', 'waiting_for_registered_box', 'waiting_for_motion_feedback', 'reselect_push_face', 'all_push_faces_rejected',
+BOX_SCAN_WAITS = {'waiting_for_field_scan', 'waiting_for_exploration_scan', 'waiting_for_registered_box', 'waiting_for_motion_feedback', 'reselect_push_face', 'all_push_faces_rejected',
                   'no_reachable_upper_short_end', 'no_reachable_push_face', 'waiting_for_post_push_scan', 'waiting_for_post_push_exit', 'waiting_for_post_push_route'}
 
 
@@ -108,12 +108,12 @@ class Tasks:
         if not self.map_ready:
             raise ValueError('导航地图尚未就绪，请先观察建图')
         planner, layers = self.engine.planner, self.engine.layers
-        cell = planner.cell(goal[:2])
         self.engine.check_boundary_goal(goal)
-        limits = self.config['mapping']
-        inside = limits['x_limits'][0] <= goal[0] < limits['x_limits'][1] and limits['y_limits'][0] <= goal[1] < limits['y_limits'][1]
-        if not inside or not planner.valid_cell(cell):
+        if not self.engine._inside_bounds(goal):
+            if self.engine.expanding_map:
+                return
             raise ValueError('目标超出地图范围')
+        cell = planner.cell(goal[:2])
         # An unseen goal now drives observed-frontier exploration. Only reject
         # a directly measured occupied target; do not mark unknown cells free.
         if layers.observed[cell] and layers.local_occupied[cell]:

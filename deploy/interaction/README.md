@@ -1,6 +1,6 @@
 # 推箱执行适配
 
-这个目录负责首次短推、完整推箱的 SDK 适配，以及接触和停稳检查。首次短推测量箱子移动了多远。完整推箱还要确认机器人能从腾出的通道通过。
+这个目录负责推箱动作的 SDK 适配，以及接触和停稳检查。楼道导航每推完一次都会停车，根据新点云重新找路。若目标路线或探索通道仍被箱子挡住，导航器可以再次选择推面和行程。
 
 ## 调用关系
 
@@ -8,7 +8,7 @@
 LiveObservations：采集 Snapshot → RegisteredBoxPerception → 固定观测/证据对
   ↓
 Tasks → NavigationEngine
-          ├─ RegisteredFacePlanner → FirstPushSkill（首次短推）
+          ├─ RegisteredFacePlanner → FirstPushSkill（执行当前这一推）
           └─ OnlineGoalSelector / SidePushPlanner → PushAsideSkill（完整推箱）
 
 create_push_skill() 按接触配置选择技能，两者都使用 SdkPushBackend。

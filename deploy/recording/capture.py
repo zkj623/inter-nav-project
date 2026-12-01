@@ -36,6 +36,7 @@ def save_visual(directory, frame, snapshot, scene):
                       ground_relative_z=snapshot.geometry_calibrated,
                       orientation=snapshot.observation['orientation'],
                       height_range=scene.get('config', {}).get('obstacle_height', CLOUD_HEIGHT),
+                      slice_height=scene.get('config', {}).get('point_height', ()) is not None,
                       mode='follow' if snapshot.geometry_calibrated else 'overview')):
         raise OSError('Failed to save cloud image')
     stem.with_suffix('.json').write_text(json.dumps(metadata, ensure_ascii=False, allow_nan=False))

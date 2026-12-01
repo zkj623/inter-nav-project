@@ -13,11 +13,12 @@ def wait_message(decision):
     if reason == 'all_push_faces_rejected':
         return '当前已知箱面的推前复核均未通过，导航等待。重新下达导航任务可重试这些面。'
     detail = {
+        'waiting_for_exploration_scan': '当前没有可达的观测点，正在等新扫描更新通道或箱位',
         'waiting_for_field_scan': '正在等场内有效雷达回波',
         'waiting_for_registered_box': '正在等点云确认登记箱位',
         'waiting_for_motion_feedback': '正在等机身速度反馈',
         'reselect_push_face': '推前复核未通过，正在从剩余箱面重新选择',
-        'no_reachable_push_face': '当前地图上没有找到既能安全推完行程、又能让出去目标路线的可达箱面',
+        'no_reachable_push_face': '当前没有找到能打开目标路线或新探索通道的可达箱面',
         'no_reachable_upper_short_end': '当前地图没有可达的上方短端面站位',
         'waiting_for_post_push_scan': '推后已请求停车，等待停稳后的点云',
         'waiting_for_post_push_exit': '正在用新点云寻找安全脱离膨胀区的方向',
@@ -31,6 +32,7 @@ class NavigationController:
     def __init__(self, config, tasks, motion, session, perception=None):
         self.robot = config['robot']
         self.navigation = config['navigation']
+        self.operating_map = None if self.navigation.get('expand_map') else self.navigation['mapping']
         self.control = config['runtime']['control']
         self.tasks, self.motion, self.session = tasks, motion, session
         self.perception = perception
@@ -185,7 +187,7 @@ class NavigationController:
                 raise ValueError('等待有效定位和点云')
             check_task_inputs(self.robot, snapshot)
             check_observation(snapshot, now, self.robot, self.control,
-                              self.navigation['mapping'], camera=False, mapped_route=self.tasks.engine.layers.has_mapped_floor)
+                              self.operating_map, camera=False, mapped_route=self.tasks.engine.layers.has_mapped_floor)
             if snapshot.observation['position'][2] < self.navigation['safe_base_height']:
                 raise ValueError('机器人机身高度不足')
             if key == 'navigate':
@@ -389,7 +391,7 @@ class NavigationController:
         try:
             if snapshot.geometry_calibrated:
                 check_observation(snapshot, now, self.robot, self.control,
-                                  self.navigation['mapping'], camera=False, mapped_route=self.tasks.engine.mapped_route_control)
+                                  self.operating_map, camera=False, mapped_route=self.tasks.engine.mapped_route_control)
             else:
                 snapshot.require_fresh(now, self.robot['max_data_age_s'])
             if (self.tasks.state == 'active' or self.planning_hold is not None) and snapshot.observation['position'][2] < self.navigation['fall_height']:
@@ -463,6 +465,9 @@ class NavigationController:
                             if event.get('reason') == 'automatic_face_approach':
                                 dx, dy = event['push_direction']
                                 detail = f"自动选面，推向 ({dx:.2f}, {dy:.2f})，机身计划推进 {event['push_distance_m']*100:.1f} cm。"
+                            elif event.get('reason') == 'push_to_open_frontier':
+                                x, y = event['frontier_xy']
+                                detail = f"为了继续探索，计划推开通往观测点 ({x:.2f}, {y:.2f}) 的路。"
                             print(f"导航选中推箱，箱号 {event['box_id']}。{detail}", flush=True)
                         reason = event.get('reason') if event.get('decision_kind') == 'wait' else None
                         if reason and reason != self.wait_reason:

@@ -3,6 +3,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 import numpy as np
 import pytest
+from deploy.tests.scene_fixtures import SURVEYED_ROOM
 from deploy.app.config import load
 from deploy.app.controller import NavigationController
 from deploy.app.tasks import Tasks
@@ -24,7 +25,7 @@ class TrackedMotion(Motion):
 @pytest.fixture
 def navigation(tmp_path, monkeypatch, request):
     from deploy.app import controller as module
-    config = load()
+    config = load(SURVEYED_ROOM)
     if hasattr(request, 'param'):
         config['navigation']['mapping'].update(request.param)
     snapshot = next(snapshots(make_fixture(tmp_path)))

@@ -11,7 +11,7 @@ from deploy.recording.recorder import Recorder
 from deploy.robot.observation import ExperimentFrame
 from deploy.robot.world_boundary import WorldBoundary
 from deploy.robot.safety import check_observation, checked_velocity
-from deploy.interaction.config import box_window_config, box_window_height_limits, create_perception
+from deploy.interaction.config import box_observation_boundary, box_window_config, box_window_height_limits, create_perception
 
 
 def check(config):
@@ -27,6 +27,8 @@ def check(config):
     print(json.dumps({'check': 'offline_only', 'dependencies': status, 'motion': motion,
                       'planning_frame': ExperimentFrame.name, 'source_frame': config['robot']['map_frame'],
                       'lidar_topic': config['robot']['lidar_topic'],
+                      'world_boundary': config['navigation'].get('world_boundary', False),
+                      'expand_map': config['navigation'].get('expand_map', False),
                       'navigation_point_height_m': config['navigation']['mapping'].get('point_height'),
                       'box_window_point_height_m': box_window_height_limits(config),
                       'startup_clear_area': config['navigation'].get('startup_clear_area'),
@@ -60,14 +62,13 @@ def run_replay(args, config):
     paced = getattr(args, 'realtime', False)
     memory = BoxMapMemory()
     tracking = box_window_config(config) if getattr(args, 'box_window', False) else None
-    boundary = WorldBoundary.from_navigation(config['navigation'])
+    boundary = box_observation_boundary(config)
     window = None
     if tracking is not None and not paced:
         from deploy.perception.window_observer import WindowBoxObserver
         window = WindowBoxObserver(tracking, world_boundary=boundary)
-    window_only = window is not None and args.task == 'observe'
-    perception = window if window_only else create_perception(config, synchronous=True, box_memory=memory)
-    tasks = Tasks(config['navigation'], None if window_only else perception,
+    perception = create_perception(config, synchronous=True, box_memory=memory)
+    tasks = Tasks(config['navigation'], perception,
                   interaction=config.get('interaction'), box_memory=memory)
     handoff = RecordedInteractionHandoff(config['runtime']['control'], config['robot']['max_data_age_s'])
     recorder = _recorder(args, config, 'offline_replay_no_motion')
@@ -77,9 +78,10 @@ def run_replay(args, config):
     previous_delivery = None
     clock = ReplayClock() if paced else None
     worker = None
+    operating_map = None if config['navigation'].get('expand_map') else config['navigation']['mapping']
     point_height = config['navigation']['mapping'].get('point_height')
     window_height = box_window_height_limits(config) if tracking is not None else point_height
-    full_box_scan = config['interaction'].get('first_push', False) and not window_only
+    full_box_scan = config['interaction'].get('first_push', False)
     packets = snapshots(args.replay)
     try:
         if paced:
@@ -91,7 +93,7 @@ def run_replay(args, config):
             now = snapshot.captured_at
             if snapshot.geometry_calibrated:
                 check_observation(snapshot, now, config['robot'], config['runtime']['control'],
-                                  config['navigation']['mapping'], mapped_route=tasks.engine.mapped_route_control)
+                                  operating_map, mapped_route=tasks.engine.mapped_route_control)
             else:
                 snapshot.require_fresh(now, config['robot']['max_data_age_s'])
             if not started and args.task == 'navigate':
@@ -101,17 +103,14 @@ def run_replay(args, config):
             perception_scan = aligned_scan if full_box_scan else snapshot
             if window is not None:
                 window_scan = aligned_scan.navigation_view(window_height, boundary)
-                if window_only:
-                    window.update(window_scan, now)
-                else:
-                    window.publish(window_scan, now, recorder)
+                window.publish(window_scan, now, recorder)
                 memory.observe(window.last_delivery, now)
             velocity, handoff_event = handoff.update(tasks, perception_scan, now)
             if handoff_event is not None:
                 recorder.event(handoff_event.pop('event'), **handoff_event)
             if perception is not None:
                 delivery = perception.last_delivery
-                if delivery is not None and (not window_only or delivery is not previous_delivery):
+                if delivery is not None and delivery is not previous_delivery:
                     recorder.event('perception_result', **delivery)
                 previous_delivery = delivery
             while tasks.engine.events:
@@ -141,7 +140,7 @@ def run_replay(args, config):
                 worker.close(drain=error is None and reason == 'recording_exhausted')
             except RuntimeError as exc:
                 error, reason = str(exc), 'box_window_replay_error'
-        elif window is not None and not window_only:
+        elif window is not None:
             window.close()
         try:
             if tasks.map_ready:
@@ -242,7 +241,7 @@ def run_live(args, config):
             if tracking is not None:
                 from deploy.perception.window_process import WindowProcess
                 event = 'box_window_result' if perception is not None else 'perception_result'
-                window_process = WindowProcess.from_navigation_scans(tracking, session, event, boundary)
+                window_process = WindowProcess.from_navigation_scans(tracking, session, event, box_observation_boundary(config))
                 window_submit = window_process.submit
                 session.event(event, geometry_source='window_two_faces', detections=[], error='等待导航坐标系')
         observations = LiveObservations(sensors, reference, session, hz=nav['tick_hz'],
@@ -268,6 +267,10 @@ def run_live(args, config):
         if boundary is not None:
             print(f'实验边界已启用，X 从 {boundary.x[0]:g} 到 {boundary.x[1]:g} 米，'
                   f'Y 从 {boundary.y[0]:g} 到 {boundary.y[1]:g} 米。', flush=True)
+        elif nav.get('expand_map'):
+            print('导航地图随机器人移动自动扩展。', flush=True)
+        if point_height is None:
+            print('点云保留全部高度。', flush=True)
         if tracking is not None:
             for row in tracking['boxes']:
                 size = ' × '.join(f'{d * 100:g}' for d in row['dimensions_m'])
@@ -278,7 +281,7 @@ def run_live(args, config):
                 if config['interaction'].get('first_push_face') == 'upper_short_end':
                     print('首次推箱已启用。从地图上方接近短端面，向下推，停稳复测后检查原目标通路。', flush=True)
                 elif tasks.engine.auto_face:
-                    print('自动选面已启用。有路直接到目标，无路时再选面推箱。机身推进行程 53.3 厘米。', flush=True)
+                    print('输入目标后自主找路。箱子挡住目标路线或探索通道时，程序会选择可行的推面和行程。', flush=True)
                 else:
                     print('首次推箱已启用。点导航时优先接近已登记箱体，目标推移 10 厘米，停稳后复测。', flush=True)
             else:

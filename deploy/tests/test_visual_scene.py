@@ -81,12 +81,13 @@ def test_online_layers_and_push_state_are_detached_from_display():
 
 @pytest.mark.parametrize('bounded', [False, True])
 def test_detached_map_geometry_matches_direct_simulation_renderer(bounded):
+    from deploy.tests.scene_fixtures import SURVEYED_ROOM
     from deploy.app.config import load
     from deploy.app.demo import DemoSensors
     from deploy.app.tasks import Tasks
     from grutopia_extension.interactive_navigation.task_video_recording import TaskVideoRecorder
 
-    tasks = Tasks({**load()['navigation'], 'world_boundary': bounded})
+    tasks = Tasks({**load(SURVEYED_ROOM)['navigation'], 'world_boundary': bounded})
     snapshot = DemoSensors(SimpleNamespace(rgb=lambda *args: None)).latest()
     tasks.update(snapshot, snapshot.captured_at)
     tasks.start('navigate', (1., 0., .3), snapshot.captured_at)

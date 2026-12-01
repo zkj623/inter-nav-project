@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from grutopia_extension.interactive_navigation.box_push_navigation import BoxState
+from deploy.tests.scene_fixtures import fixed_box_config
 from deploy.interaction.profile import ContactProfile
 from deploy.tests.contact_fixtures import sdk_profile
 from deploy.interaction.motion import SdkHeadingTrim as HeadingTrimControl, SdkNavigationMotion
@@ -118,8 +119,7 @@ def test_sdk_yaw_stall_never_uses_simulation_pulse_or_priming_arc():
 
 @pytest.mark.parametrize('refining', [False, True])
 def test_upper_short_end_aims_for_six_degrees_and_accepts_settled_rebound(refining):
-    from deploy.app.config import ROOT, load
-    field = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')['interaction']
+    field = fixed_box_config()['interaction']
     base, ctx = fixture()
     skill = create_push_skill(permission(), base.plan, (0, 0), (1, 0), ContactProfile.from_dict(field['contact_profile']),
                               upper_short_end=True)
@@ -377,9 +377,8 @@ def test_local_sdk_yaw_command_uses_the_same_stop_envelope():
 
 @pytest.mark.parametrize('stop', ['displacement', 'travel', 'time'])
 def test_first_push_low_box_actual_contact_command_and_stop_threshold(stop):
-    from deploy.app.config import ROOT, load
     from deploy.interaction.first_push import FirstPushSkill
-    field = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')['interaction']
+    field = fixed_box_config()['interaction']
     p = ContactProfile.from_dict(field['contact_profile'])
     _, ctx = fixture()
     SdkNavigationMotion(p).bind(ctx.planner)
@@ -481,8 +480,7 @@ def test_first_push_moves_the_turn_away_from_a_blocked_front_corner():
 
 @pytest.mark.parametrize('wall', [False, True])
 def test_field_sidestep_keeps_a_safe_speed_when_its_next_acceleration_is_blocked(wall):
-    from deploy.app.config import ROOT, load
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')
+    cfg = fixed_box_config()
     p = ContactProfile.from_dict(cfg['interaction']['contact_profile'])
     _, ctx = fixture()
     SdkNavigationMotion(p).bind(ctx.planner)
@@ -526,8 +524,7 @@ def test_upper_face_uses_a_side_turn_when_the_center_is_only_clear_after_turning
 
 
 def test_first_push_checks_where_the_head_will_land_on_a_narrow_face():
-    from deploy.app.config import ROOT, load
-    p = ContactProfile.from_dict(load(interaction_path=ROOT/'configs/box_30x80x30.yaml')['interaction']['contact_profile'])
+    p = ContactProfile.from_dict(fixed_box_config()['interaction']['contact_profile'])
     original, ctx = fixture()
     skill = create_push_skill(permission(), original.plan, (0., 0.), (1., 0.), p)
     ctx.box = replace(ctx.box, xy=(1.1, 0.), local_dimensions=(.8, .3, .3), center_z=.15)
@@ -542,8 +539,7 @@ def test_first_push_checks_where_the_head_will_land_on_a_narrow_face():
 @pytest.mark.parametrize('blocked_layer,tight_reserve',
                          [(None, False), ('free', False), ('box_free', False), (None, True)])
 def test_first_push_needs_recent_face_after_measured_settling(blocked_layer, tight_reserve):
-    from deploy.app.config import ROOT, load
-    p = ContactProfile.from_dict(load(interaction_path=ROOT/'configs/box_30x80x30.yaml')['interaction']['contact_profile'])
+    p = ContactProfile.from_dict(fixed_box_config()['interaction']['contact_profile'])
     _, ctx = fixture()
     SdkNavigationMotion(p).bind(ctx.planner)
     ctx.box = BoxState('B1',(.82,0.),(.36,.86,.36),local_dimensions=(.3,.8,.3),

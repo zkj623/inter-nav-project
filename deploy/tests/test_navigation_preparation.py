@@ -2,6 +2,7 @@
 import numpy as np
 import pytest
 
+from deploy.tests.scene_fixtures import SURVEYED_ROOM
 from deploy.app.config import load
 from deploy.app.navigation import NavigationEngine, PlanningRequired
 from deploy.tests.test_planning_handoff import run
@@ -9,7 +10,7 @@ from grutopia_extension.interactive_navigation.box_push_navigation import BoxDec
 
 
 def engine():
-    config = load()['navigation']
+    config = load(SURVEYED_ROOM)['navigation']
     config['mapping'].update(x_limits=[-3., 3.], y_limits=[-3., 3.], grid_resolution=.1)
     result = NavigationEngine(config)
     result.set_goal((1.8, 1.8, .4), 10.)

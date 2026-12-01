@@ -17,15 +17,6 @@ apply=false
 while (( $# )); do
     case "$1" in
         --apply) apply=true ;;
-        --config)
-            # Older README commands name a preset. They now sync the whole project too.
-            [[ $# -ge 2 ]] || usage
-            shift
-            if [[ ! "$1" =~ ^[[:alnum:]_][[:alnum:]_.-]*\.ya?ml$ || ! -f "$repo_dir/deploy/configs/$1" ]]; then
-                echo "找不到要同步的配置，请填写 deploy/configs 下的 YAML 文件名：$1" >&2
-                exit 2
-            fi
-            ;;
         *) usage ;;
     esac
     shift

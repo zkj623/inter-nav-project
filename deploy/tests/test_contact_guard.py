@@ -5,7 +5,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from deploy.app.config import ROOT, load
+from deploy.tests.scene_fixtures import fixed_box_config
+from deploy.app.config import load
 from deploy.robot.motion import _worker
 from deploy.robot.safety import CommandGuard
 from deploy.tests.test_deploy import FakeSport
@@ -242,7 +243,7 @@ def test_worker_reports_first_forward_push_speed_after_sdk_move(monkeypatch):
 
 @pytest.mark.parametrize('phase,requested', [('engage', .20), ('push', .16), ('engage', .12)])
 def test_field_push_launch_sends_selected_forward_speed_on_first_sdk_tick(monkeypatch, phase, requested):
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')['runtime']['control']
+    cfg = fixed_box_config()['runtime']['control']
     def packet(t, velocity):
         return dict(velocity_packet(t, phase=phase, object_id='box-1', limits=cfg['contact_limits']),
                     velocity=velocity)
@@ -285,7 +286,7 @@ def test_field_push_launch_cannot_repeat_after_braking_in_same_segment():
 
 
 def test_timed_push_worker_cuts_forward_output_even_if_planner_keeps_sending(monkeypatch):
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')['runtime']['control']
+    cfg = fixed_box_config()['runtime']['control']
     def packet(t, duration=.11):
         return dict(velocity_packet(t, phase='timed_push', object_id='box-1', limits=cfg['contact_limits'],
                                     forward_duration_s=duration), velocity=[.2, 0., 0.])
@@ -301,7 +302,7 @@ def test_timed_push_worker_cuts_forward_output_even_if_planner_keeps_sending(mon
 
 
 def test_field_writer_ramps_to_stroke_speed_and_can_only_shorten_its_timer(monkeypatch):
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')['runtime']['control']
+    cfg = fixed_box_config()['runtime']['control']
     packets = [(10., dict(op='arm'))]
     for i in range(13):
         t = 10.04 + i*.10

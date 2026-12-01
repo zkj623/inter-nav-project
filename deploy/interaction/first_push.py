@@ -14,6 +14,7 @@ from grutopia_extension.interactive_navigation.go2_voronoi_navigation import bod
 from deploy.robot.localization import rotation
 from .box_motion import ObservedBoxMotion
 from .collision import box_sweep_space
+from .exploration import PushContinuation
 from .motion import SdkNavigationMotion
 
 TRIAL_DISTANCE_M = .10
@@ -39,6 +40,8 @@ class RegisteredFacePlan(PushPlan):
     # Box orientation at selection, independent of which side the robot chose.
     long_axis: tuple
     remaining_route_m: float | None = None
+    continuation: PushContinuation | None = None
+    timed_speed_mps: float | None = None
 
 
 def face_dimensions(box, direction):
@@ -99,8 +102,7 @@ def trial_sweep_clear(planner, tracked, direction, boxes, free, profile, push_di
     return box_stroke_clear(planner, tracked, direction, boxes, free, profile, distance)
 
 
-def box_stroke_clear(planner, tracked, direction, boxes, free, profile, distance):
-    """Check the padded box footprint along the given displacement."""
+def box_stroke_mask(planner, tracked, direction, distance, padding):
     box = RegisteredFacePlanner.oriented_box(tracked)
     direction = np.asarray(direction)
     # The measured box can turn a few degrees within the fit uncertainty
@@ -109,15 +111,19 @@ def box_stroke_clear(planner, tracked, direction, boxes, free, profile, distance
     axes = np.array([[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]])
     size = np.asarray(box.dimensions[:2]) + distance * abs(direction @ axes)
     swept = replace(box, dimensions=(*size, box.dimensions[2]))
-    mask = planner.box_mask(swept, xy=np.asarray(box.xy) + direction * distance/2,
-                            padding=profile.stop_margin_m)
+    return planner.box_mask(swept, xy=np.asarray(box.xy) + direction * distance/2, padding=padding)
+
+
+def box_stroke_clear(planner, tracked, direction, boxes, free, profile, distance):
+    """Check the padded box footprint along the given displacement."""
+    mask = box_stroke_mask(planner, tracked, direction, distance, profile.stop_margin_m)
     if mask is None or not box_sweep_space(planner, free)[mask].all():
         return False
-    mixed = getattr(planner, 'mixed_box_cells', {}).get(box.id)
+    mixed = getattr(planner, 'mixed_box_cells', {}).get(tracked.id)
     if mixed is not None and (mask & mixed).any():
         return False
     for other in boxes:
-        if other.id != box.id:
+        if other.id != tracked.id:
             obstacle = planner.box_mask(other, padding=profile.stop_margin_m)
             if obstacle is None or (mask & obstacle).any():
                 return False
@@ -213,12 +219,37 @@ class RegisteredFacePlanner(SidePushPlanner):
                 return offset
         return None
 
+    def _exploration_stroke(self, routes, box, direction, extent, boxes, free, profile, field_speed):
+        # Prefer the field stroke when it achieves the same objective. A
+        # shorter stroke can leave a known goal accessible where parking the
+        # carton farther away would obstruct it again.
+        step = max(self.resolution, TRIAL_DISTANCE_M)
+        frontier_option = None
+        for stroke in (SHORT_END_PUSH_DISTANCE_M, *np.arange(step, SHORT_END_PUSH_DISTANCE_M, step)):
+            speed = field_speed
+            sweep = float(stroke)
+            if stroke < SHORT_END_PUSH_DISTANCE_M:
+                speed = min(speed, profile.push_max_mps)
+                sweep += profile.stopping_distance(speed, pushing=True, command_speed=speed)
+            if not box_stroke_clear(self, box, direction, boxes, free, profile, sweep):
+                continue
+            destination = np.asarray(box.xy) + direction*stroke
+            continuation = routes.after_push(box, destination, direction, extent, profile)
+            if continuation is None:
+                continue
+            option = float(stroke), speed, destination, continuation
+            if continuation.frontier_xy is None or not routes.goal_observed:
+                return option
+            if frontier_option is None:
+                frontier_option = option
+        return frontier_option
+
     def first_contact_plan(self, start, boxes, eligible, free, profile, *, upper_end_goal=None,
-                           auto_push_speed=None, goal=None, guidance_boxes=None, rejected_faces=None, prediction=None):
-        """Choose an executable approach and, in auto mode, a side that clears the goal route."""
+                           auto_push_speed=None, goal=None, guidance_boxes=None, rejected_faces=None, prediction=None,
+                           exploration=None):
+        """Choose a reachable face and check the route that its stroke would open."""
         timed = upper_end_goal is not None or auto_push_speed is not None
-        distance = SHORT_END_PUSH_DISTANCE_M if timed else TRIAL_DISTANCE_M
-        if auto_push_speed is not None:
+        if auto_push_speed is not None and exploration is None:
             if goal is None:
                 raise ValueError('Automatic face selection requires a navigation goal')
             immovable = [other for other in boxes if other.id not in eligible]
@@ -252,13 +283,21 @@ class RegisteredFacePlanner(SidePushPlanner):
                 if i in excluded:
                     continue
                 axis = i // 2
+                distance = SHORT_END_PUSH_DISTANCE_M if timed else TRIAL_DISTANCE_M
                 destination = center + direction*distance
                 extent = box.dimensions[axis] / 2
                 remaining_cost = None
+                continuation = speed = None
                 if upper_end_goal is not None:
                     # An end face is normal to the long horizontal dimension.
                     if box.dimensions[axis] <= box.dimensions[1-axis] or -direction[1] <= abs(direction[0]):
                         continue
+                elif exploration is not None:
+                    option = self._exploration_stroke(exploration, box, direction, extent, boxes, free, profile, auto_push_speed)
+                    if option is None:
+                        continue
+                    distance, speed, destination, continuation = option
+                    remaining_cost = continuation.route_m
                 elif auto_push_speed is not None:
                     if not box_stroke_clear(self, box, direction, boxes, free, profile, distance):
                         continue
@@ -284,11 +323,12 @@ class RegisteredFacePlanner(SidePushPlanner):
                     continue
                 score = self.length(start, path)
                 if remaining_cost is not None:
-                    score += distance*2.5 + remaining_cost
-                if best is None or score < best.score:
+                    score += distance*2.5 + (continuation.cost if continuation else remaining_cost)
+                frontier = continuation is not None and continuation.frontier_xy is not None
+                if best is None or (frontier, score) < (bool(best.continuation and best.continuation.frontier_xy), best.score):
                     best = RegisteredFacePlan(box.id, box.xy, tuple(destination),
                                               tuple(direction), tuple(approach), path, distance, score,
-                                              tuple(long_axis), remaining_cost)
+                                              tuple(long_axis), remaining_cost, continuation, speed)
         return best
 
     def alternate_upper_stage(self, start, boxes, profile, plan, excluded):

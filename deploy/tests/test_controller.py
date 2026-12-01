@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from deploy.tests.scene_fixtures import SURVEYED_ROOM
 from deploy.app.config import load, check_control_configuration, check_motion_configuration
 from deploy.app.controller import NavigationController
 from deploy.app.tasks import Tasks
@@ -290,7 +291,7 @@ def test_live_cleanup_restores_other_resources_even_if_motion_close_raises(monke
         config=robot, latest=lambda: None, close=lambda: closed.append('sensors')))
     monkeypatch.setattr(keyboard, 'Keyboard', lambda: SimpleNamespace(
         poll=lambda: ('q', None), close=lambda: closed.append('keyboard')))
-    config = load()
+    config = load(SURVEYED_ROOM)
     config['robot']['takeover_button_mask'] = 2
     args = SimpleNamespace(allow_motion=True, demo=False, session_port=0, camera='none', rgb_topic=None)
     handler = signal.getsignal(signal.SIGINT)
@@ -342,7 +343,7 @@ def test_live_start_reacquires_sensors_after_slow_arm(tmp_path, monkeypatch, fre
                                  sleep=lambda seconds: clock.__setitem__(0, clock[0]+seconds))
     monkeypatch.setattr(runtime, 'time', fake_clock)
     monkeypatch.setattr(controller_module, 'time', fake_clock)
-    config = load()
+    config = load(SURVEYED_ROOM)
     config['robot']['ground_z'] = 0.
     config['robot']['takeover_button_mask'] = 2
     events = Events()

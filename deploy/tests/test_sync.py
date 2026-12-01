@@ -21,7 +21,7 @@ def sync_workspace(tmp_path):
     (source/'deploy/run.py').write_text('version = "new"\n')
     (source/'deploy/configs/robot.yaml').write_text('ground_z: 0\n')
     (source/'deploy/configs/interaction.yaml').write_text('tracking_enabled: false\n')
-    (source/'deploy/configs/box_30x80x30_auto_face.yaml').write_text('first_push_face: auto\n')
+    (source/'deploy/configs/navigation.yaml').write_text('expand_map: true\n')
     subprocess.run(['git', 'init', '-q', str(source)], check=True)
     subprocess.run(['git', '-C', str(source), 'add', '.'], check=True)
     subprocess.run(['git', '-C', str(source), '-c', 'user.name=Sync Test', '-c', 'user.email=test@example.invalid',
@@ -69,23 +69,22 @@ def test_code_sync_updates_device_configuration_and_seeds_missing_files(sync_wor
     assert (target/'deploy/run.py').read_text() == 'version = "new"\n'
 
 
-@pytest.mark.parametrize('options', [(), ('--config', 'box_30x80x30_auto_face.yaml')])
-def test_default_and_legacy_commands_update_all_configs(sync_workspace, options):
+def test_sync_updates_all_configs(sync_workspace):
     source, target, sync = sync_workspace
-    name = 'box_30x80x30_auto_face.yaml'
+    name = 'navigation.yaml'
     preset = target/'deploy/configs'/name
-    assert name in sync(*options).stdout
+    assert name in sync().stdout
     assert not target.exists()
     sync('--apply')
     preset.write_text('old: true\n')
     calibration = target/'deploy/configs/robot.yaml'
     calibration.write_text('ground_z: -0.012\n')
     (source/'deploy/configs/new_scene.yaml').write_text('first_push: true\n')
-    preview = sync(*options)
+    preview = sync()
     for filename in (name, 'robot.yaml', 'new_scene.yaml'):
         assert 'deploy/configs/'+filename in preview.stdout
     assert preset.read_text() == 'old: true\n'
-    sync('--apply', *options)
+    sync('--apply')
     assert preset.read_bytes() == (source/'deploy/configs'/name).read_bytes()
     assert calibration.read_bytes() == (source/'deploy/configs/robot.yaml').read_bytes()
     assert (target/'deploy/configs/new_scene.yaml').read_text() == 'first_push: true\n'

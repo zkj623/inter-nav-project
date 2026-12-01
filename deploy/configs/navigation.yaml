@@ -1,21 +1,13 @@
-# Shared algorithms come from stage1-go2-simulation-release; time is seconds.
-world_boundary: true
-# Visually checked clear floor at the fixed start, in experiment metres.
-# Set to null when starting elsewhere. Apply once, before the first scan is fused.
-startup_clear_area:
-  x_limits: [-0.45, 0.85]
-  y_limits: [-0.40, 0.40]
+# Grow the grid from real observations in the startup coordinate frame.
+expand_map: true
 mapping:
-  # Experiment metres from the startup pose: X forward, Y left.
-  x_limits: [-1.2, 5.0]
-  y_limits: [-2.6, 0.9]
   grid_resolution: 0.1
   voxel_size: 0.1
   robot_radius: 0.30
   obstacle_inflation_radius: 0.30
-  # Ground-relative metres. Discard higher endpoints before tracing free rays.
-  obstacle_height: [0.10, 0.28]
-  point_height: [-0.10, 0.28]
+  # Keep the full cloud. Body-height obstacles block the 2D walking map.
+  obstacle_height: [0.10, 0.60]
+  point_height: null
   sticky_free_scale: 0.25
 max_forward_speed: 0.80
 max_lateral_speed: 0.30
@@ -26,8 +18,7 @@ safe_base_height: 0.22
 fall_height: 0.16
 task_timeout_s: 300.0
 tick_hz: 10.0
-# The field box profile enables one measured short push.
-interaction_enabled: false
+interaction_enabled: true
 # Global routes keep the deployment clearance; local motion checks full body shape.
 route_clearance: 0.30
 # Log-odds to turn previously free ground near a registered box into a map obstacle.

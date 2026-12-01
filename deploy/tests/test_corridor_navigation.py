@@ -1,0 +1,152 @@
+"""Open corridor regression through the field navigation, scan and display interfaces."""
+import numpy as np
+import pytest
+
+from deploy.app.config import load
+from deploy.app.controller import NavigationController
+from deploy.app.navigation import NavigationEngine
+from deploy.app.tasks import Tasks
+from deploy.interaction.config import box_observation_boundary, box_window_height_limits
+from deploy.robot.observation import Snapshot
+from deploy.tests.test_online_navigation import observation
+from deploy.tests.test_planning_handoff import Session
+from deploy.visualization.worker import FrameRenderer
+
+
+def packet(step, xy, points, yaw=0., velocity=(0., 0., 0.)):
+    pose = (*xy, .37)
+    obs = observation(step, position=pose, points=points, velocity=velocity)
+    obs['orientation'] = np.array([np.cos(yaw/2), 0., 0., np.sin(yaw/2)])
+    obs['sensors']['lidar']['position'] = np.array([*xy, .48])
+    stamp = (step+1)*.12
+    return Snapshot(obs, stamp, stamp, stamp, None, tuple(velocity), step, planning_frame='experiment')
+
+
+def test_default_map_grows_with_returns_and_never_allocates_to_a_distant_goal():
+    cfg = load()
+    nav = cfg['navigation']
+    assert 'x_limits' not in nav['mapping'] and 'y_limits' not in nav['mapping']
+    assert nav['interaction_enabled'] and cfg['interaction']['first_push_face'] == 'auto'
+    assert cfg['interaction']['boxes'][0]['search_region'] == 'visible_scan'
+    engine = NavigationEngine(nav, cfg['interaction'])
+    assert engine.layers.observed.shape == (1, 1) and not engine.layers.observed.any()
+    engine.set_goal((800., -250.), 0.)
+    assert engine.layers.observed.size == 1
+    sample = packet(1, (0., 0.), [[12., 0., .4], [45., 1., .4]])
+    sample.observation['sensors']['lidar']['max_range'] = 20.
+    engine.observe(sample.observation, sample.captured_at)
+    assert engine._inside_bounds((12., 0.)) and not engine._inside_bounds((45., 1.))
+    rows, cols = engine.layers.observed.shape
+    assert cols > rows and not engine._inside_bounds(engine.goal)
+    assert engine.layers.observed[engine.planner.cell((12., 0.))]
+    assert not engine.layers.observed[engine.planner.cell((12., 1.))]
+
+
+def test_full_height_scan_reaches_display_and_collision_mapping():
+    cfg = load()
+    nav = cfg['navigation']
+    engine = NavigationEngine(nav, cfg['interaction'])
+    assert engine.world_boundary is None and box_observation_boundary(cfg) is None
+    assert box_window_height_limits(cfg) is None and engine.layers.startup_clear_area is None
+    points = np.array([[1.2, .15, .50], [1.4, 1.0, 3.1], [1.5, -1., -.17]])
+    sample = packet(1, (0., 0.), points)
+    scan = sample.navigation_view(nav['mapping']['point_height'])
+    engine.observe(scan.observation, sample.captured_at)
+    np.testing.assert_array_equal(engine.observation['sensors']['lidar']['pointcloud'], points)
+    occupied = engine.layers.evidence.occupied_mask()
+    assert [bool(occupied[engine.planner.cell(xy)]) for xy in points] == [True, False, False]
+    display = FrameRenderer(nav['mapping'], separate_cloud=True)
+    display.render(dict(scan=dict(physics_step=1, step=1, captured_at=1., position=[0., 0., .48],
+                                  pointcloud=points, max_range=5.), scene=None))
+    assert display.cloud_style['point_ceiling'] is None
+    np.testing.assert_allclose(sorted(display.voxels.points()[:, 2]), sorted(points[:, 2]))
+
+
+@pytest.mark.parametrize('xy', [(14.35, 13.25), (-14.35, -13.25)])
+def test_growth_keeps_evidence_at_measured_coordinates(xy):
+    cfg = load()
+    tasks = Tasks(cfg['navigation'], interaction=cfg['interaction'])
+    controller = NavigationController(cfg, tasks, None, Session())
+    engine = tasks.engine
+    layers = engine.layers
+    obstacle = (1.05, -.55, .47)
+    sample = packet(1, (0., 0.), [obstacle])
+    assert controller.step(sample, sample.captured_at) is None
+    p = engine.planner
+    old_cell = p.cell(obstacle)
+    odds = layers.evidence.log_odds[old_cell]
+    contact_odds = engine.contact_collision.evidence.log_odds[old_cell]
+    assert odds > 0 and contact_odds > 0
+    old_shape = layers.observed.shape
+    sample = packet(2, xy, [[xy[0]+1., xy[1], .03]])
+    assert controller.step(sample, sample.captured_at) is None
+    assert all(a > b for a, b in zip(layers.observed.shape, old_shape))
+    cell = p.cell(obstacle)
+    assert layers.evidence.log_odds[cell] == odds
+    assert layers.global_observed[cell] and layers.observed is layers.evidence.observed
+    assert engine.contact_collision.evidence.log_odds[cell] == contact_odds
+    np.testing.assert_allclose(engine.contact_collision.xy[cell], obstacle[:2])
+    assert not layers.observed[p.cell((xy[0], 0.))]
+
+
+@pytest.mark.parametrize('blocked', [False, True])
+def test_short_final_approach_respects_mapped_obstacles(blocked):
+    from grutopia_extension.interactive_navigation.go2_voronoi_navigation import route_blocked
+    from grutopia_extension.interactive_navigation.mapping import AStarMapPlanner
+
+    cfg = load()
+    engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
+    start, goal = (.05, .05), (.84, .05)
+    sample = packet(1, start, [[1., .05, .02]])
+    engine.observe(sample.observation, sample.captured_at)
+    layers, planner = engine.layers, engine.planner
+    layers.observed[:] = True
+    if blocked:
+        layers.evidence.static_occupied[planner.cell((.45, .05))] = True
+        layers._latest_static[:] = layers.evidence.static_occupied
+    layers.refresh_global(reason='surveyed_room')
+    engine.set_goal(goal, sample.captured_at)
+    path = engine._route(goal)
+    assert path and (len(path) > 1) == blocked
+    np.testing.assert_allclose(path[-1][:2], goal)
+    with layers.global_planning() as boxes:
+        obstacles = route_blocked(planner, boxes)
+        cells = [planner.cell(point) for point in (start, *path)]
+        assert all(AStarMapPlanner.segment_clear(a, b, obstacles) for a, b in zip(cells, cells[1:]))
+
+
+def test_corridor_walks_from_exploration_beyond_first_scan_to_original_goal():
+    cfg = load()
+    tasks = Tasks(cfg['navigation'], interaction=cfg['interaction'])
+    engine = tasks.engine
+    goal = (12., 0., .37)
+    position = np.zeros(2)
+    yaw = 0.
+    command = np.zeros(3)
+    seen = set()
+    rays = np.linspace(-np.pi, np.pi, 720, endpoint=False)
+    directions = np.column_stack((np.cos(rays), np.sin(rays)))
+    for step in range(450):
+        axes = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]])
+        position += axes @ command[:2] * .12
+        yaw += command[2] * .12
+        # Parallel corridor walls and shorter rays on actual floor reveal new
+        # space only as the synthetic robot follows the commands it received.
+        side = directions[:, 1]
+        distance = np.where(side > 0, 1.5-position[1], 1.5+position[1]) / np.maximum(abs(side), 1.e-8)
+        span = np.minimum(distance, 4.)
+        tips = position + directions*span[:, None]
+        points = np.c_[tips, np.where(distance <= 4., .45, .01)]
+        sample = packet(step, position, points, yaw, command)
+        if step == 0:
+            tasks.observe_only(sample, sample.captured_at)
+            tasks.check_navigation_goal(goal)
+            tasks.start('navigate', goal, sample.captured_at)
+            assert not engine._inside_bounds(goal)
+        command = tasks.update(sample, sample.captured_at)
+        seen.add(engine.decision.get('kind'))
+        if tasks.result:
+            break
+    assert tasks.result and tasks.result['reason'] == 'goal_reached_and_stopped', (position, engine.decision)
+    assert seen >= {'explore', 'navigate'} and engine.goal == goal
+    assert engine.planner.limits[0][1] > goal[0] and not engine.stroke_dispatched

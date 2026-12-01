@@ -5,7 +5,7 @@ import time
 
 import numpy as np
 
-from .registered_boxes import validate_tracking_config
+from .registered_boxes import discovery_region, validate_tracking_config
 from .window_fitting import WindowFit, find_window_boxes, refit_window_box
 from .window_stream import WINDOW, WindowScanBuffer
 
@@ -195,6 +195,8 @@ class WindowBoxObserver:
             normal_start = 0
         first = frames[0][0]
         matches, methods = {}, {}
+        rows = [dict(row, search_region=discovery_region(row, frame, self.world_boundary))
+                for row in self.config['boxes']]
         if window.ready:
             cloud = np.concatenate([f.points for f, _ in frames])
             labels = np.repeat(np.arange(len(frames)), [len(f.points) for f, _ in frames])
@@ -207,15 +209,18 @@ class WindowBoxObserver:
                 recent_starts.append((recent, 'local_recent'))
             if normal_start:
                 recent_starts.append((labels.searchsorted(normal_start), 'local_one_second'))
-            for row in self.config['boxes']:
+            for row in rows:
                 key = row['id']
+                if row['search_region'] is None:
+                    methods[key] = 'outside_registration_region'
+                    continue
                 track = self.tracks[key]
                 track.expire(now)
                 methods[key], matches[key] = track.search(cloud, labels, recent_starts, frame, row, frames,
                                                          normal_start, stationary, self.config)
         finished = now + (time.monotonic()-begun if self.live else 0.)
         detections = []
-        for row in self.config['boxes']:
+        for row in rows:
             key = row['id']
             track = self.tracks[key]
             candidates = matches.get(key, [])

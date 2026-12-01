@@ -181,7 +181,7 @@ class OnlineGoalSelector:
                     return decision
         return None
 
-    def _available_frontier_cells(self, layers, grid, start, cells):
+    def available_frontier_cells(self, layers, grid, start, cells):
         now = float(getattr(layers.planner, 'control_time', getattr(layers, 'now', 0.)))
         observed_count = int(layers.observed.sum())
         for cell in cells:
@@ -195,7 +195,7 @@ class OnlineGoalSelector:
                 continue
             yield cell
 
-    def _frontier_choices(self, layers, grid, start, goal, boxes, viewpoints):
+    def frontier_choices(self, layers, grid, start, goal, boxes, viewpoints):
         p = layers.planner
         proposals = {}
         for cell, boundary in viewpoints:
@@ -216,9 +216,14 @@ class OnlineGoalSelector:
         return choices
 
     def decide(self,layers,start,goal):
-        p=layers.planner;self.selection_count+=1
+        self.selection_count+=1
         task_decision=self.task_decision(layers,start,goal)
         if task_decision is not None:return task_decision,tuple(goal)
+        return self.frontier_decision(layers, start, goal)
+
+    def frontier_decision(self, layers, start, goal):
+        """Pick a walking observation pose with every mapped box kept in place."""
+        p = layers.planner
         with layers.global_planning() as boxes:
             grid = layers.frontier_grid()
             blocked=p.blocked(boxes);safe=~blocked
@@ -237,27 +242,27 @@ class OnlineGoalSelector:
                 for frontier in SemanticVoronoiGraph(grid).update().frontiers:
                     cells = [cell for cell in frontier.cells if reachable[cell]]
                     sampled.extend(cells[::max(1, len(cells) // 16)])
-                available = self._available_frontier_cells(layers, grid, start, sampled)
+                available = self.available_frontier_cells(layers, grid, start, sampled)
                 viewpoints = ((cell, None) for cell in available)
-                choices = self._frontier_choices(layers, grid, start, goal, boxes, viewpoints)
+                choices = self.frontier_choices(layers, grid, start, goal, boxes, viewpoints)
                 if not choices:
                     perimeter = np.argwhere(reachable & binary_dilation(~reachable))
-                    available = self._available_frontier_cells(layers, grid, start, perimeter)
+                    available = self.available_frontier_cells(layers, grid, start, perimeter)
                     viewpoints = _frontier_viewpoints(grid, reachable, available, layers.local_radius)
-                    choices = self._frontier_choices(layers, grid, start, goal, boxes, viewpoints)
+                    choices = self.frontier_choices(layers, grid, start, goal, boxes, viewpoints)
             if not choices:
                 return BoxDecision('wait','no_reachable_observed_frontier',explanation={
                     'kind':'wait','reason':'no_reachable_observed_frontier','start':list(map(float,start)),'goal':list(map(float,goal)),
                     'observed_cells':int(layers.observed.sum())}),None
-            _, xy, gain, path, boundary = min(choices, key=lambda entry: entry[0])
+            cost, xy, gain, path, boundary = min(choices, key=lambda entry: entry[0])
             self.last_frontier = tuple(xy)
             details={'kind':'explore','reason':'goal_not_connected_in_observed_map',
                 'start':list(map(float,start)),'goal':list(map(float,goal)),
                 'frontier_goal':xy.tolist(),'before_path':path,'before_length_m':p.length(start,path),
-                'information_gain_m2':gain,'candidate_count':len(choices),
+                'information_gain_m2':gain,'candidate_count':len(choices),'frontier_cost':float(cost),
                 'initial_turn_cost_m':self.initial_turn_cost(layers,start,path),
                 'map_source':'online_lidar_observed_cells_only',
-                'goal_observed':bool(grid.observed[p.cell(goal)])}
+                'goal_observed':bool(p.valid_cell(p.cell(goal)) and grid.observed[p.cell(goal)])}
             if boundary is not None:
                 details['observation_boundary'] = list(grid.cell_to_world(boundary))
             return BoxDecision('explore','goal_not_connected_in_observed_map',path=path,explanation=details),tuple(xy)

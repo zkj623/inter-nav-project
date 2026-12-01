@@ -9,7 +9,8 @@ from types import SimpleNamespace as Message
 import numpy as np
 import pytest
 
-from deploy.app.config import ROOT, check_task_inputs, load
+from deploy.tests.scene_fixtures import SURVEYED_ROOM
+from deploy.app.config import check_task_inputs, load
 from deploy.app.tasks import Tasks
 from deploy.robot.diagnostics import describe
 from deploy.robot.localization import PoseContinuity, registered_floor_height
@@ -266,7 +267,7 @@ def test_default_startup_measures_the_floor_from_registered_xyz(monkeypatch):
         source.close()
 
 
-@pytest.mark.parametrize('interaction_path', [None, ROOT/'configs/box_30x80x30.yaml'], ids=['navigation', 'first_push'])
+@pytest.mark.parametrize('interaction_path', [None, SURVEYED_ROOM/'box_30x80x30.yaml'], ids=['navigation', 'first_push'])
 def test_sparse_cloud_uses_world_xyz_and_matches_body_pose_when_dds_streams_overtake(monkeypatch, interaction_path):
     from deploy.robot.localization import multiply, rotation
     from deploy.robot.timebase import SourceTimeBridge
@@ -359,11 +360,11 @@ def test_uncalibrated_data_recordable_but_cannot_build_or_drive_map():
         engine.update(packet, packet.captured_at)
 
 
-def test_video_only_profile_supports_navigation_but_has_no_interaction():
+def test_lidar_navigation_and_interaction_work_without_video():
     source = sensor()
     packet = matched_packet(source)
     check_task_inputs(source.config, packet)
-    assert load()['navigation']['interaction_enabled'] is False
+    assert load()['navigation']['interaction_enabled'] is True
 
 
 def test_diagnostic_metadata_does_not_dump_binary_payload():
@@ -399,7 +400,7 @@ def test_live_observe_without_rgbd_does_not_start_models_or_motion(monkeypatch, 
         return obj
     monkeypatch.setattr(session_module, 'Session', make_session)
     args = Message(allow_motion=False, demo=False, session_port=0, camera='none', rgb_topic=None)
-    assert runtime.run_live(args, load()) == 0
+    assert runtime.run_live(args, load(SURVEYED_ROOM)) == 0
     summary = sessions[0].summary
     assert summary['map_created'] is False
     assert summary['last_autonomous_stop_confirmed'] is None

@@ -4,8 +4,8 @@ import math
 import numpy as np
 import pytest
 
+from deploy.tests.scene_fixtures import fixed_box_config
 from deploy.app.navigation import NavigationEngine
-from deploy.app.config import ROOT, load
 from deploy.tests.test_online_navigation import config, observation
 from grutopia_extension.interactive_navigation.box_push_navigation import BoxState
 
@@ -79,7 +79,7 @@ def test_map_change_while_crossing_stops_the_command():
 
 @pytest.mark.parametrize('field_floor', [True, False])
 def test_push_reopens_throat_from_confirmed_field_floor_or_new_rays(field_floor):
-    profile = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')['interaction']
+    profile = fixed_box_config()['interaction']
     if not field_floor:
         profile = dict(profile, first_push_face=None)
     engine, _ = scene(interaction=profile)
@@ -114,7 +114,7 @@ def test_push_reopens_throat_from_confirmed_field_floor_or_new_rays(field_floor)
     packet['sensors']['lidar']['position'] = np.array(start)
     engine.observe(packet, .6)
     layers.refresh_global(reason='first_push_reobserve_route')
-    engine.trial_used = True
+    engine.stroke_dispatched = True
     engine.trial_report = {'reason': 'first_push_observed'}
     original_goal = engine.goal
     engine.update(packet, .7)

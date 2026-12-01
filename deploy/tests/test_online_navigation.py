@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from deploy.tests.scene_fixtures import SURVEYED_ROOM, fixed_box_config
 from deploy.app.config import load
 from deploy.app.navigation import NavigationEngine
 from grutopia_extension.interactive_navigation.box_push_navigation import BoxState
@@ -21,7 +22,7 @@ def config(**overrides):
 
 def room_navigation():
     # The synthetic ring and corridor span both sides of the robot.
-    nav = load()['navigation']
+    nav = load(SURVEYED_ROOM)['navigation']
     nav['mapping'].update(x_limits=[-5., 5.], y_limits=[-5., 5.])
     return nav
 
@@ -80,7 +81,7 @@ def test_real_range_boundary_return_cannot_reveal_space():
 
 
 def test_startup_clear_area_is_fixed_once_and_an_actual_obstacle_wins():
-    nav = load()['navigation']
+    nav = load(SURVEYED_ROOM)['navigation']
     engine = NavigationEngine(nav)
     layer, cell = engine.layers, engine.planner.cell
     layer.capture_contact_evidence = True
@@ -106,7 +107,7 @@ def test_startup_clear_area_is_fixed_once_and_an_actual_obstacle_wins():
 
 def test_field_survey_sees_through_virtual_wall_but_exploration_stays_inside(tmp_path):
     from grutopia_extension.interactive_navigation.exploration_frontiers import local_unknown
-    nav = load()['navigation']
+    nav = load(SURVEYED_ROOM)['navigation']
     # The synthetic rays and frontier cells below straddle this survey fence.
     nav['mapping']['y_limits'] = [-2.6, .9]
     engine = NavigationEngine(nav)
@@ -150,7 +151,7 @@ def test_field_survey_sees_through_virtual_wall_but_exploration_stays_inside(tmp
 
 
 def test_exterior_scan_without_any_interior_ray_cannot_start_motion():
-    engine = NavigationEngine(load()['navigation'])
+    engine = NavigationEngine(load(SURVEYED_ROOM)['navigation'])
     engine.set_goal((4., 0.), 0.)
     obs = observation(points=[[-2., 0., .26]])
     obs['sensors']['lidar']['position'][2] = .55
@@ -162,11 +163,11 @@ def test_exterior_scan_without_any_interior_ray_cannot_start_motion():
 @pytest.mark.parametrize('box_xy', [None, (1.23, -1.28), (1.5, 0.)],
                          ids=['no_box_yet', 'box_off_route', 'detour_around_box'])
 def test_auto_face_reaches_goal_on_observed_route_without_contact(box_xy):
-    from deploy.app.config import ROOT
     from grutopia_extension.interactive_navigation.mapping import AStarMapPlanner
 
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30_auto_face.yaml')
+    cfg = load()
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
+    engine._include_map_bounds((-6., -6.), (6., 6.))
     engine.set_goal((4., 0.), 0.)
     layers = engine.layers
     layers.observed[layers.interior] = True
@@ -193,15 +194,15 @@ def test_auto_face_reaches_goal_on_observed_route_without_contact(box_xy):
         if engine.result:
             break
     assert engine.result and engine.result['reason'] == 'goal_reached_and_stopped'
-    assert not engine.trial_used and not engine.result['skill_reports']
+    assert not engine.stroke_dispatched and not engine.result['skill_reports']
 
 
 def test_horizontal_carton_opens_the_lower_goal_after_reaching_the_upper_goal():
-    from deploy.app.config import ROOT
     from deploy.interaction.first_push import SHORT_END_PUSH_DISTANCE_M
 
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30_auto_face.yaml')
+    cfg = load()
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
+    engine._include_map_bounds((-6., -6.), (6., 6.))
     layers, planner = engine.layers, engine.planner
     layers.observed[layers.interior] = True
     # The right-hand divider and the lower stub leave an entrance beside the carton.
@@ -228,7 +229,7 @@ def test_horizontal_carton_opens_the_lower_goal_after_reaching_the_upper_goal():
         engine.update(scan, 1.+step*.1)
         if engine.result:
             break
-    assert engine.result and engine.result['success'] and not engine.trial_used
+    assert engine.result and engine.result['success'] and not engine.stroke_dispatched
 
     engine.set_goal((4., -1.5), 3.)
     scan['sensors']['lidar']['physics_step'] += 1
@@ -245,14 +246,92 @@ def test_horizontal_carton_opens_the_lower_goal_after_reaching_the_upper_goal():
         assert planner.path(stop_xy, engine.goal, [parked])
 
 
+@pytest.mark.parametrize('layout,expected', [('blocked', 'push'), ('no_box', 'explore'),
+                                             ('off_route', 'explore'), ('sealed', 'wait')])
+def test_auto_face_explores_when_goal_is_unknown(layout, expected):
+
+    cfg = load()
+    engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
+    engine._include_map_bounds((-6., -6.), (6., 6.))
+    layers, planner = engine.layers, engine.planner
+    goal = (4.55, -1.5)
+    engine.set_goal(goal, 0.)
+    layers.observed[layers.interior] = True
+    row, door = planner.cell((1.95, -.65))
+    stub = planner.cell((1.95, -1.55))[0]
+    edge = planner.cell((3.85, -1.5))[1]
+    wall = planner.cell((4.25, -1.5))[1]
+    layers.observed[:row, edge:] = False
+    layers.evidence.static_occupied[row, door:] = True
+    layers.evidence.static_occupied[:(row if layout == 'sealed' else stub)+1, door] = True
+    # An independently measured wall beyond the frontier rules out even an
+    # optimistic path to the final goal. The push can only buy a new view.
+    layers.observed[:row, wall] = True
+    layers.evidence.static_occupied[:row, wall] = True
+    layers._latest_static[:] = layers.evidence.static_occupied
+    layers.refresh_global(reason='partially_surveyed_doorway')
+    layers._bind_local()
+    xy = (.4, -1.6) if layout == 'off_route' else (1.38, -1.14)
+    dims = (.8, .3, .3)
+    box = BoxState('box-1', xy, dims, local_dimensions=dims, orientation=(1., 0., 0., 0.), center_z=.15)
+    points = [(xy[0]-.4, xy[1]+dy, .18) for dy in (-.06, 0., .06)]
+    boxes = [] if layout == 'no_box' else [box]
+    engine.update(observation(points=points if boxes else [[.6, 0., .01]]), 1., boxes)
+
+    assert not layers.global_observed[planner.cell(goal)] and engine.goal == goal
+    assert engine.decision['kind'] == expected, engine.decision
+    if expected == 'push':
+        plan = engine.box_approach
+        assert engine.decision['reason'] == 'push_to_open_frontier'
+        frontier, unknown = plan.continuation.frontier_xy, plan.continuation.unknown_xy
+        assert layers.global_observed[planner.cell(frontier)] and not layers.global_observed[planner.cell(unknown)]
+        assert np.linalg.norm(np.subtract(frontier, unknown)) == pytest.approx(planner.resolution)
+        parked = replace(box, xy=plan.destination_xy)
+        stopped = np.array(parked.xy) - np.array(plan.direction)*(dims[1]/2 + engine.contact_profile.nose_offset_m)
+        with layers.global_planning() as mapped:
+            assert not planner.path((0., 0.), frontier, mapped)
+            assert planner.path(stopped, frontier, [parked])
+            assert not planner.path(stopped, goal, [parked])
+        assert not layers.predicted_route_planner().path(stopped, goal, [parked])
+    else:
+        assert engine.box_approach is None and not engine.execution.active
+
+
+def test_auto_face_shortens_stroke_when_parking_space_is_limited():
+    from deploy.interaction.first_push import SHORT_END_PUSH_DISTANCE_M, box_stroke_clear, trial_sweep_clear
+
+    cfg = load()
+    engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
+    engine._include_map_bounds((-6., -6.), (6., 6.))
+    layers, planner = engine.layers, engine.planner
+    engine.set_goal((1.8, -.59), 0.)
+    layers.observed[layers.interior] = True
+    layers.evidence.static_occupied[planner.cell((1.1, -1.52))] = True
+    layers._latest_static[:] = layers.evidence.static_occupied
+    layers.refresh_global(reason='limited_parking')
+    layers._bind_local()
+    dims = (.8, .3, .3)
+    box = BoxState('box-1', (1.45, -.86), dims, local_dimensions=dims, orientation=(1., 0., 0., 0.), center_z=.15)
+    obs = observation(position=(1.45, .01, .31), points=[(1.05, -.86+dy, .18) for dy in (-.06, 0., .06)])
+    engine.update(obs, 1., [box])
+    plan = engine.box_approach
+    assert plan and plan.continuation.frontier_xy is None
+    assert 0 < plan.push_distance < SHORT_END_PUSH_DISTANCE_M
+    profile = engine.contact_profile
+    assert plan.timed_speed_mps <= profile.push_max_mps
+    assert not box_stroke_clear(planner, box, plan.direction, [box], planner.free, profile, SHORT_END_PUSH_DISTANCE_M)
+    assert trial_sweep_clear(planner, box, plan.direction, [box], planner.free, profile,
+                             plan.push_distance, speed=plan.timed_speed_mps)
+
+
 def test_post_push_goal_settles_across_sparse_field_scans():
     from deploy.app.config import ROOT
 
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30_auto_face.yaml')
+    cfg = load(SURVEYED_ROOM, interaction_path=ROOT/'configs/interaction.yaml')
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     engine.set_goal((4., 0.), 0.)
     engine.phase = 'navigate'
-    engine.trial_used = True
+    engine.stroke_dispatched = True
     engine.trial_report = {'reason': 'timed_push_released'}
     layers = engine.layers
     layers.observed[:] |= layers.interior
@@ -278,7 +357,7 @@ def test_post_push_goal_settles_across_sparse_field_scans():
 
 
 def test_empty_field_scan_during_active_push_still_stops_the_trial():
-    engine = NavigationEngine(load()['navigation'])
+    engine = NavigationEngine(load(SURVEYED_ROOM)['navigation'])
     engine.set_goal((4., 0.), 0.)
     engine.execution.start('B1', 0.)
     assert engine.update(observation(points=np.empty((0, 3))), .1) is None
@@ -286,7 +365,7 @@ def test_empty_field_scan_during_active_push_still_stops_the_trial():
 
 
 def test_adjusted_field_bounds_and_unaligned_edges():
-    nav = load()['navigation']
+    nav = load(SURVEYED_ROOM)['navigation']
     nav['mapping'].update(x_limits=[-1.27, 4.96], y_limits=[-2.61, .93])
     engine = NavigationEngine(nav)
     inside = engine.layers.interior
@@ -301,7 +380,7 @@ def test_adjusted_field_bounds_and_unaligned_edges():
 
 
 def test_field_guard_limits_a_requested_turn_before_a_corner_reaches_the_boundary():
-    engine = NavigationEngine(load()['navigation'])
+    engine = NavigationEngine(load(SURVEYED_ROOM)['navigation'])
     engine.set_goal((2., 0.), 0.)
     near_fence = engine.world_boundary.y[1] - .37
     engine.observe(observation(position=(1., near_fence, .3), points=[[2., 0., .2]]), .1)
@@ -312,7 +391,7 @@ def test_field_guard_limits_a_requested_turn_before_a_corner_reaches_the_boundar
 
 
 def test_field_guard_brakes_then_resumes_if_only_predicted_motion_crosses_boundary():
-    engine = NavigationEngine(load()['navigation'])
+    engine = NavigationEngine(load(SURVEYED_ROOM)['navigation'])
     engine.set_goal((2., 0.), 0.)
     near_fence = engine.world_boundary.y[1] - .37
     engine.observe(observation(position=(1., near_fence, .3), velocity=(0., .28, 0.), points=[[2., 0., .2]]), .1)
@@ -611,8 +690,7 @@ def test_stale_track_grace_preserves_occupancy_then_retires_to_unknown():
 
 
 def test_box_approach_weak_hits_block_locally_before_changing_known_global_free_space():
-    from deploy.app.config import ROOT
-    settings = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')
+    settings = fixed_box_config()
     engine = NavigationEngine(settings['navigation'], settings['interaction'])
     layers = engine.layers
     box = BoxState('box-1', (1., 0.), (.3, .8, .3))

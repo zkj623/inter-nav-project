@@ -5,14 +5,14 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from deploy.app.config import ROOT, load
+from deploy.tests.scene_fixtures import fixed_box_config
 from deploy.app.navigation import NavigationEngine
 from grutopia_extension.interactive_navigation.box_push_navigation import BoxState, PushPlan
 
 
 @pytest.mark.parametrize('lateral_response,blocked', [(1., False), (.5, False), (0., False), (1., True)])
 def test_stalled_final_leg_keeps_its_target_and_requires_settled_arrival(lateral_response, blocked, monkeypatch):
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')
+    cfg = fixed_box_config()
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     engine.set_goal((4., 0., .32), 0.)
     engine.full_motion_feedback = True
@@ -78,7 +78,7 @@ def test_turn_rebound_requires_net_angular_progress(responds):
     from deploy.interaction.motion import SdkHeadingTrim, SdkNavigationMotion
     from deploy.tests.test_sdk_contact_profile import fixture
     from deploy.interaction.profile import ContactProfile
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')
+    cfg = fixed_box_config()
     profile = ContactProfile.from_dict(cfg['interaction']['contact_profile'])
     _, ctx = fixture()
     SdkNavigationMotion(profile).bind(ctx.planner)
@@ -115,7 +115,7 @@ def test_lid_centering_tracks_net_motion_through_yaw_jitter(stepping):
     from deploy.interaction.profile import ContactProfile
     from deploy.interaction.skill_backend import create_push_skill
     from deploy.tests.test_sdk_contact_profile import fixture, permission
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')
+    cfg = fixed_box_config()
     profile = ContactProfile.from_dict(cfg['interaction']['contact_profile'])
     base, ctx = fixture()
     skill = create_push_skill(permission(), base.plan, (0, 0), (1, 0), profile, upper_short_end=True)
@@ -157,7 +157,7 @@ def test_lid_centering_tracks_net_motion_through_yaw_jitter(stepping):
 def test_stationary_box_guidance_requires_independent_fits_before_replacing_stage(travel, rotation, monkeypatch):
     from deploy.perception.box_memory import BoxMapMemory
     from deploy.tests.test_online_navigation import observation
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')
+    cfg = fixed_box_config()
     memory = BoxMapMemory()
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'], box_memory=memory)
     engine.set_goal((4., 0., .32), 0.)
@@ -206,7 +206,7 @@ def test_stationary_box_guidance_requires_independent_fits_before_replacing_stag
 
 def test_usable_pose_goes_straight_to_turn_and_blocked_stage_has_alternatives():
     from deploy.interaction.motion import SdkSidestep
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')
+    cfg = fixed_box_config()
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     engine.set_goal((4., 0., .32), 0.)
     box = BoxState('box-1', (1.34, -.86), (.30, .80, .30), local_dimensions=(.30, .80, .30),
@@ -248,7 +248,7 @@ def test_stopped_short_end_uses_measured_face_even_when_approach_grid_is_occupie
     from deploy.interaction.skill_backend import create_push_skill
     from deploy.tests.test_sdk_contact_profile import fixture, permission
 
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')
+    cfg = fixed_box_config()
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     base, ctx = fixture()
     skill = create_push_skill(permission(), base.plan, (0., 0.), (4., 0.), engine.contact_profile, upper_short_end=True)
@@ -272,7 +272,7 @@ def test_lid_sidestep_without_progress_holds_its_station_until_a_new_lid():
     from deploy.interaction.motion import SdkSidestep
     from deploy.tests.test_sdk_contact_profile import permission
 
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')
+    cfg = fixed_box_config()
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     engine.set_goal((4., 0., .32), 0.)
     box = BoxState('box-1', (1.34, -.86), (.30, .80, .30), local_dimensions=(.30, .80, .30),
@@ -304,7 +304,7 @@ def test_lid_sidestep_without_progress_holds_its_station_until_a_new_lid():
         engine.limiter.observe(np.zeros(3), engine.now)
         np.testing.assert_array_equal(engine._skill_step(None), np.zeros(3))
     assert skill.precontact_wait == 'waiting_for_stopped_lid' and skill.plan is plan
-    assert engine.result is None and engine.interaction_command is None and not engine.trial_used
+    assert engine.result is None and engine.interaction_command is None and not engine.stroke_dispatched
     assert all(e.get('event') != 'box_stage_reposition' for e in engine.events)
 
 
@@ -318,7 +318,7 @@ def test_blocked_sidestep_hands_a_confirmed_short_face_to_the_timed_controller(l
     from deploy.interaction.skill_backend import create_push_skill
     from deploy.tests.test_sdk_contact_profile import fixture, permission
 
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')
+    cfg = fixed_box_config()
     profile = ContactProfile.from_dict(cfg['interaction']['contact_profile'])
     original, ctx = fixture()
     skill = create_push_skill(permission(), original.plan, (0., 0.), (1., 0.), profile, upper_short_end=True)
@@ -377,7 +377,7 @@ def test_sweep_limited_lateral_command_from_field_run_stops_for_lid_recheck():
     from deploy.interaction.skill_backend import create_push_skill
     from deploy.tests.test_sdk_contact_profile import fixture, permission
 
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')
+    cfg = fixed_box_config()
     profile = ContactProfile.from_dict(cfg['interaction']['contact_profile'])
     base, ctx = fixture()
     skill = create_push_skill(permission(), base.plan, (0., 0.), (1., 0.), profile, upper_short_end=True)

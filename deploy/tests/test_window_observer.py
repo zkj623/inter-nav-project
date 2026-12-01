@@ -4,7 +4,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from deploy.app.config import ROOT, load
+from deploy.tests.scene_fixtures import fixed_box_config
+from deploy.app.config import load
 from deploy.interaction.config import box_window_config, create_perception
 from deploy.perception import window_observer as module
 from deploy.perception.registered_boxes import RegisteredBoxPerception
@@ -20,19 +21,27 @@ def sample(observer, i, **kw):
     return observer.last_delivery['detections'][0]
 
 
-def test_preserved_old_field_preset_uses_upper_end_and_respects_explicit_override(tmp_path):
-    import yaml
-    payload = yaml.safe_load((ROOT/'configs/box_30x80x30.yaml').read_text())
-    del payload['first_push_face']
-    payload['contact_profile'] = str(ROOT/'configs'/payload['contact_profile'])
-    field = tmp_path/'box_30x80x30.yaml'
-    field.write_text(yaml.safe_dump(payload))
-    assert load(interaction_path=field)['interaction']['first_push_face'] == 'upper_short_end'
-    custom = tmp_path/'other.yaml'
-    custom.write_text(field.read_text())
-    assert load(interaction_path=custom)['interaction']['first_push_face'] is None
-    field.write_text(yaml.safe_dump(dict(payload, first_push_face=None)))
-    assert load(interaction_path=field)['interaction']['first_push_face'] is None
+@pytest.mark.parametrize('mode,offset', [('near_robot', (0., 0.)), ('visible_scan', (0., 2.))])
+def test_box_discovery_follows_robot_away_from_start(mode, offset):
+    cfg = settings()[2]
+    cfg['boxes'][0]['search_region'] = mode
+    window = WindowBoxObserver(cfg)
+    provider = RegisteredBoxPerception(cfg, synchronous=True)
+    shift = np.array([7., -4.])
+    center = shift + offset
+    try:
+        for i in range(25):
+            packet = scan(i, 10+i/10, center=center)
+            packet.observation['position'][:2] += shift
+            packet.observation['sensors']['lidar']['position'][:2] += shift
+            boxes, _ = provider.update(packet, packet.captured_at)
+            window.update(packet, packet.captured_at)
+        detection, = window.last_delivery['detections']
+        assert detection['valid'] and len(boxes) == 1
+        np.testing.assert_allclose(detection['center'][:2], center, atol=.015)
+        np.testing.assert_allclose(boxes[0].xy, center, atol=.015)
+    finally:
+        provider.close()
 
 
 def latest_fit(points, sources, *args):
@@ -199,8 +208,7 @@ def test_box_crossing_field_wall_cannot_acquire_a_track(monkeypatch):
 
 @pytest.mark.parametrize('swap_xy,expected_axis', [(False, np.pi/2), (True, 0.)])
 def test_long_low_box_reports_the_long_side_in_both_orientations(swap_xy, expected_axis):
-    from deploy.app.config import ROOT
-    config = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')
+    config = fixed_box_config()
     observer = WindowBoxObserver(box_window_config(config))
     for index in range(21):
         packet = scan(index, 10+index/10)
@@ -298,33 +306,23 @@ def test_motion_blocks_first_confirmation_and_single_face_cannot_renew_a_track(m
 def test_factory_and_cli_route_the_window_without_changing_motion_mode(monkeypatch):
     from deploy.app import runtime
     config = load()
-    with pytest.raises(ValueError, match='tracking_enabled'):
-        box_window_config(config)
-    config['interaction'].update(settings()[2], tracking_enabled=True)
     assert box_window_config(config)['boxes'] == config['interaction']['boxes']
     single = create_perception(config, synchronous=True)
     assert type(single) is RegisteredBoxPerception
     single.close()
-    for flags in (['--demo'], ['--motion-test'], ['--check'], ['--diagnose']):
-        with pytest.raises(SystemExit) as e:
-            main(['--box-window', *flags])
-        assert e.value.code == 2
-    for flags in (['--box-window'], ['--replay', 'unused']):
-        with pytest.raises(SystemExit) as e:
-            main(['--realtime', *flags])
-        assert e.value.code == 2
+    with pytest.raises(SystemExit):
+        main(['--realtime'])
     calls = []
     monkeypatch.setattr(runtime, 'run_live', lambda args, _: calls.append((args.box_window, args.allow_motion)))
     monkeypatch.setattr(runtime, 'run_replay', lambda args, _: calls.append((args.box_window, args.task)))
     for flags in ([], ['--observe-only'], ['--replay', 'unused', '--task', 'navigate', '--goal', '1', '0']):
-        main(['--box-window', *flags])
+        assert main(flags) is None
     assert calls == [(True, True), (True, False), (True, 'navigate')]
 
 
 def test_field_window_lease_is_separate_from_contact_evidence():
-    from deploy.app.config import ROOT
     from deploy.interaction.config import box_window_height_limits
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')
+    cfg = fixed_box_config()
     window = WindowBoxObserver(box_window_config(cfg))
     single = create_perception(cfg, synchronous=True)
     try:

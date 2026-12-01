@@ -4,6 +4,7 @@ import math
 import numpy as np
 import pytest
 
+from deploy.tests.scene_fixtures import SURVEYED_ROOM
 from deploy.app.config import load
 from deploy.app.navigation import NavigationEngine
 from deploy.robot.pivot import measured_pivot_clear, measured_translation_clear
@@ -13,7 +14,7 @@ from grutopia_extension.interactive_navigation.go2_voronoi_navigation import bod
 
 @pytest.fixture
 def field():
-    engine = NavigationEngine(load()['navigation'])
+    engine = NavigationEngine(load(SURVEYED_ROOM)['navigation'])
     xy = np.array([3.79, -.185])
     engine.set_goal((4., -1.5), 0.)
     engine.phase = 'navigate'

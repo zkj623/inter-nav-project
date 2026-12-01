@@ -52,6 +52,19 @@ DEFAULT_TRACKING = {
 }
 
 
+def discovery_region(row, frame, boundary):
+    mode = row['search_region']
+    if not isinstance(mode, str):
+        return mode
+    radius = frame.sensor_range if mode == 'visible_scan' else 3.
+    x, y = frame.origin[:2]
+    x0, x1, y0, y1 = x-radius, x+radius, y-radius, y+radius
+    if boundary is not None:
+        x0, x1 = max(x0, boundary.x[0]), min(x1, boundary.x[1])
+        y0, y1 = max(y0, boundary.y[0]), min(y1, boundary.y[1])
+    return (x0, x1, y0, y1) if x0 < x1 and y0 < y1 else None
+
+
 def validate_tracking_config(config):
     """Return an independent normalized config; reject coercive bool/NaN input."""
     if not isinstance(config, dict):
@@ -123,6 +136,9 @@ def validate_tracking_config(config):
         values = {}
         for name, length in [('dimensions_m', 3), ('search_region', 4)]:
             raw = row[name]
+            if name == 'search_region' and isinstance(raw, str) and raw in ('near_robot', 'visible_scan'):
+                values[name] = raw
+                continue
             if (not isinstance(raw, (list, tuple)) or len(raw) != length
                     or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in raw)):
                 raise ValueError(f'{name} requires {length} finite numeric values')
@@ -130,10 +146,11 @@ def validate_tracking_config(config):
         dims, region = values['dimensions_m'], values['search_region']
         if any(not .15 <= d <= 2.0 for d in dims):
             raise ValueError('Registered dimensions must be between .15 and 2 m')
-        if region[0] >= region[1] or region[2] >= region[3]:
-            raise ValueError('search_region requires xmin < xmax and ymin < ymax')
-        if max(region[1]-region[0], region[3]-region[2]) > 10:
-            raise ValueError('Initial box search_region must be no wider than 10 m')
+        if not isinstance(region, str):
+            if region[0] >= region[1] or region[2] >= region[3]:
+                raise ValueError('search_region requires xmin < xmax and ymin < ymax')
+            if max(region[1]-region[0], region[3]-region[2]) > 10:
+                raise ValueError('Initial box search_region must be no wider than 10 m')
         normalized.append({'id': object_id, **values, 'push_allowed': row['push_allowed']})
     result['boxes'] = normalized
     return result
@@ -150,6 +167,7 @@ class _Scan:
     hints: dict
     recent_top: tuple = ()
     push_searches: dict = field(default_factory=dict)
+    sensor_range: float = 0.
 
 
 class RegisteredScanReader:
@@ -199,10 +217,12 @@ class RegisteredScanReader:
             # Match navigation: range-limit/no-hit shells cannot prove the
             # independent background returns needed by a bounded-face fit.
             points = points[np.linalg.norm(points-origin, axis=1) < .99*maximum]
+        if maximum is None:
+            maximum = float(np.max(np.linalg.norm(points - origin, axis=1), initial=0.))
         self._coordinate_transform = transform
         self._last_submitted = (frame_id, stamp)
         return _Scan(generation, frame_id, stamp, points.copy(), origin.copy(),
-                     lidar.get('source_stamp', frame_id), {})
+                     lidar.get('source_stamp', frame_id), {}, sensor_range=maximum)
 
 
 class RegisteredBoxEvidence:
@@ -511,8 +531,9 @@ class RegisteredBoxPerception:
                                 and self._yaw_distance(fit.yaw_rad, anchor.yaw_rad, row['dimensions_m'])
                                 <= math.radians(self.config['association_yaw_margin_deg']))
                 elif previous is None:
-                    x0, x1, y0, y1 = row['search_region']
-                    eligible = x0 <= fit.center[0] <= x1 and y0 <= fit.center[1] <= y1
+                    region = discovery_region(row, frame, self.world_boundary)
+                    eligible = (region is not None and region[0] <= fit.center[0] <= region[1]
+                                and region[2] <= fit.center[1] <= region[3])
                     area = frame.push_searches.get(object_id)
                     if area is not None:
                         eligible |= area.contains(fit.center[:2], self.config['association_margin_m'])

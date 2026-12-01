@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from deploy.tests.scene_fixtures import SURVEYED_ROOM, fixed_box_config
 from deploy.app.navigation import NavigationEngine
 from deploy.tests.test_online_navigation import config
 from deploy.tests.test_interaction_execution import profile
@@ -44,11 +45,11 @@ def test_non_target_return_is_not_hidden_by_whole_box_aabb():
 
 
 def test_all_rejected_faces_wait_and_persist_only_for_current_task():
-    from deploy.app.config import ROOT, load
+    from deploy.app.config import load
     from deploy.app.tasks import Tasks
     from deploy.tests.test_online_navigation import observation
 
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30_auto_face.yaml')
+    cfg = load()
     tasks = Tasks(cfg['navigation'], interaction=cfg['interaction'])
     goal = (4., 0., .31)
     tasks.start('navigate', goal, 1.)
@@ -65,7 +66,7 @@ def test_all_rejected_faces_wait_and_persist_only_for_current_task():
         engine.now = now
         np.testing.assert_array_equal(engine._decide(None), np.zeros(3))
         assert engine.decision['reason'] == 'all_push_faces_rejected'
-        assert engine.status == 'running' and not engine.execution.active and not engine.trial_used
+        assert engine.status == 'running' and not engine.execution.active and not engine.stroke_dispatched
     tasks.start('navigate', goal, 5.)
     assert not engine.rejected_push_faces
 
@@ -73,13 +74,12 @@ def test_all_rejected_faces_wait_and_persist_only_for_current_task():
 @pytest.mark.parametrize('face_mode', ['upper_short_end', 'auto'])
 @pytest.mark.parametrize('stop', ['timer', 'travel', 'gap_timeout'])
 def test_aligned_field_push_times_the_stroke_from_odometric_face_arrival(stop, face_mode):
-    from deploy.app.config import ROOT, load
+    from deploy.app.config import load
     from deploy.interaction.first_push import SHORT_END_PUSH_DISTANCE_M
     from deploy.interaction.skill_backend import create_push_skill
     from deploy.tests.test_sdk_contact_profile import permission
 
-    preset = 'box_30x80x30_auto_face.yaml' if face_mode == 'auto' else 'box_30x80x30.yaml'
-    cfg = load(interaction_path=ROOT/'configs'/preset)
+    cfg = load() if face_mode == 'auto' else fixed_box_config()
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     # Launch pose, face range, and time of the braking-grid veto in run 534084f4.
     box = BoxState('box-1', (1.295, -.825), (.30, .80, .30), local_dimensions=(.30, .80, .30),
@@ -104,7 +104,7 @@ def test_aligned_field_push_times_the_stroke_from_odometric_face_arrival(stop, f
     np.testing.assert_allclose(engine._start_timed_push(ctx, .38), [.35, 0., 0.])
     push = engine.skill.timed_push
     assert push.stroke_seconds == pytest.approx((.40/.35) * 4/3)
-    assert not engine.trial_used
+    assert not engine.stroke_dispatched
     engine.push_speed_sent(box.id, interaction_id=engine.interaction_command['id'], worker_at=10.03)
 
     def step(elapsed, forward):
@@ -140,11 +140,10 @@ def test_aligned_field_push_times_the_stroke_from_odometric_face_arrival(stop, f
 @pytest.mark.parametrize('same_cell_obstacle', [False, True])
 @pytest.mark.parametrize('window_only', [False, True])
 def test_box_edge_cell_belongs_to_the_push_target_only_with_exclusive_returns(same_cell_obstacle, window_only):
-    from deploy.app.config import ROOT, load
     from deploy.interaction.first_push import trial_sweep_clear
     from deploy.perception.box_memory import BoxMapMemory
     from deploy.tests.test_online_navigation import observation
-    field = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')['interaction']
+    field = fixed_box_config()['interaction']
     memory = BoxMapMemory()
     engine = NavigationEngine(config(), field, box_memory=memory)
     layers, planner = engine.layers, engine.planner
@@ -186,10 +185,9 @@ def test_unknown_box_destination_is_not_cleared_by_target_motion():
 
 
 def test_field_map_holds_lid_jitter_after_first_command_and_tracks_cumulative_motion():
-    from deploy.app.config import ROOT, load
     from deploy.tests.test_online_navigation import observation
 
-    field = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')['interaction']
+    field = fixed_box_config()['interaction']
     engine = NavigationEngine(config(), field)
     engine.push_speed_sent('box-1')
     box = BoxState('box-1', (1., .052), (.30, .80, .30), local_dimensions=(.30, .80, .30),
@@ -212,10 +210,9 @@ def test_field_map_holds_lid_jitter_after_first_command_and_tracks_cumulative_mo
 
 
 def test_confirmed_field_box_releases_its_old_floor_and_ring_for_navigation():
-    from deploy.app.config import ROOT, load
     from deploy.tests.test_online_navigation import observation
 
-    field = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')['interaction']
+    field = fixed_box_config()['interaction']
     engine = NavigationEngine(config(), field)
     layers, checker, planner = engine.layers, engine.contact_collision, engine.planner
     box = BoxState('box-1', (1.02, .11), (.30, .80, .30), local_dimensions=(.30, .80, .30),
@@ -268,11 +265,11 @@ def test_missing_current_target_surface_blocks_contact():
     assert checker.diagnostic['reason'] == 'target_surface_not_measured'
 
 
-@pytest.mark.parametrize('filename', ['box_30x80x30.yaml', 'box_30x80x30_auto_face.yaml'])
-def test_post_push_reset_keeps_confirmed_floor_and_ring_without_new_rays(filename):
-    from deploy.app.config import ROOT, load
+@pytest.mark.parametrize('auto_face', [False, True])
+def test_post_push_reset_keeps_confirmed_floor_and_ring_without_new_rays(auto_face):
+    from deploy.app.config import load
     from deploy.tests.test_online_navigation import observation
-    field = load(interaction_path=ROOT/'configs'/filename)['interaction']
+    field = (load() if auto_face else fixed_box_config())['interaction']
     engine = NavigationEngine(config(), field)
     layers, planner = engine.layers, engine.planner
     box = BoxState('box-1', (1., .10), (.30, .80, .30), local_dimensions=(.30, .80, .30),
@@ -305,10 +302,10 @@ def test_post_push_reset_keeps_confirmed_floor_and_ring_without_new_rays(filenam
 
 
 def test_field_box_pose_update_between_scans_preserves_earlier_floor():
-    from deploy.app.config import ROOT, load
+    from deploy.app.config import load
     from deploy.tests.test_online_navigation import observation
 
-    field = load(interaction_path=ROOT/'configs/box_30x80x30_auto_face.yaml')['interaction']
+    field = load()['interaction']
     engine = NavigationEngine(config(), field)
     layers = engine.layers
     box = BoxState('box-1', (1., .10), (.30, .80, .30), local_dimensions=(.30, .80, .30),
@@ -335,11 +332,10 @@ def test_field_box_pose_update_between_scans_preserves_earlier_floor():
 
 
 def test_trailing_short_edge_waits_for_a_new_scan_while_an_obstacle_ahead_blocks():
-    from deploy.app.config import ROOT, load
     from deploy.interaction.skill_backend import create_push_skill
     from deploy.tests.test_sdk_contact_profile import permission
 
-    field = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')['interaction']
+    field = fixed_box_config()['interaction']
     engine = NavigationEngine(config(), field)
     checker = engine.contact_collision
     checker.evidence.observed[:] = True
@@ -414,7 +410,7 @@ def test_box_cannot_be_pushed_over_field_wall_even_with_measured_free_cells():
 def test_auto_face_can_park_over_virtual_line_but_checks_real_exterior_returns():
     from deploy.app.config import ROOT, load
     from deploy.interaction.first_push import SHORT_END_PUSH_DISTANCE_M, trial_sweep_clear
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30_auto_face.yaml')
+    cfg = load(SURVEYED_ROOM, interaction_path=ROOT/'configs/interaction.yaml')
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     planner, layers = engine.planner, engine.layers
     fence = engine.world_boundary.y[0]
@@ -444,7 +440,7 @@ def test_auto_push_preflight_applies_field_line_to_robot_at_end_of_stroke(depth,
     from deploy.interaction.skill_backend import create_push_skill
     from deploy.tests.test_sdk_contact_profile import permission
 
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30_auto_face.yaml')
+    cfg = load(SURVEYED_ROOM, interaction_path=ROOT/'configs/interaction.yaml')
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     dims = (1.1-depth, depth, .30)
     box = BoxState('box-1', (1.5, engine.world_boundary.y[0]+center_clearance), dims,
@@ -490,11 +486,10 @@ def test_measured_lateral_drift_is_checked_against_raw_non_target_returns():
 
 @pytest.mark.parametrize('obstacle', ['return', 'contact_map', 'navigation_map', 'mixed', 'other_box'])
 def test_field_box_can_slide_into_unknown_but_stops_for_obstacles(obstacle):
-    from deploy.app.config import ROOT, load
     from deploy.interaction.first_push import trial_sweep_clear
     from deploy.interaction.skill_backend import create_push_skill
     from deploy.tests.test_sdk_contact_profile import permission
-    field = load(interaction_path=ROOT/'configs/box_30x80x30.yaml')['interaction']
+    field = fixed_box_config()['interaction']
     engine = NavigationEngine(config(), field)
     checker = engine.contact_collision
     checker.evidence.observed[:] = True
@@ -558,7 +553,7 @@ def test_field_box_can_slide_into_unknown_but_stops_for_obstacles(obstacle):
 def test_auto_face_treats_unknown_as_a_possible_continuation_only():
     from deploy.app.config import ROOT, load
 
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30_auto_face.yaml')
+    cfg = load(SURVEYED_ROOM, interaction_path=ROOT/'configs/interaction.yaml')
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     layers, planner = engine.layers, engine.planner
     dims = (.30, .80, .30)
@@ -591,12 +586,12 @@ def test_auto_face_explores_observed_floor_after_push_until_goal_route_opens():
     from deploy.app.config import ROOT, load
     from deploy.tests.test_online_navigation import observation
 
-    cfg = load(interaction_path=ROOT/'configs/box_30x80x30_auto_face.yaml')
+    cfg = load(SURVEYED_ROOM, interaction_path=ROOT/'configs/interaction.yaml')
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     goal = (4., 0., .32)
     engine.set_goal(goal, 1.)
     engine.observe(observation(points=[[.3, 0., .04]]), 1.)
-    engine.trial_used = True
+    engine.stroke_dispatched = True
     engine.trial_report = {'reason': 'timed_push_released'}
     layers, planner = engine.layers, engine.planner
     interior = layers.interior.copy()

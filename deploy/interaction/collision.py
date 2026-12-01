@@ -30,6 +30,10 @@ class ContactCollisionChecker:
         self.points = np.empty((0, 3))
         self.top_returns = {}
         self.diagnostic = {'clear': False, 'reason': 'no_contact_scan'}
+        self.update_grid_coordinates()
+
+    def update_grid_coordinates(self):
+        planner = self.planner
         rows, cols = np.indices(self.evidence.observed.shape)
         self.xy = np.stack((planner.limits[0][0]+(cols+.5)*planner.resolution,
                             planner.limits[1][0]+(rows+.5)*planner.resolution), axis=-1)

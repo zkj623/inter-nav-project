@@ -126,8 +126,7 @@ def test_packets_keep_raw_observations_and_count_evicted_frames(session):
     raw, _ = decode_packet(batch['observations'][-1]['packet'])
     input_points = snapshot.observation['sensors']['lidar']['pointcloud']
     np.testing.assert_array_equal(raw.observation['sensors']['lidar']['pointcloud'], input_points)
-    inside = tasks.engine.world_boundary.point_mask(input_points)
-    assert inside.any() and not inside.all()
+    assert tasks.engine.world_boundary is None
     np.testing.assert_array_equal(restored.observation['sensors']['lidar']['pointcloud'], input_points)
     assert restored.geometry_calibrated and scene['ready']
     # Record clients get the exact numeric cloud once; browser clients still

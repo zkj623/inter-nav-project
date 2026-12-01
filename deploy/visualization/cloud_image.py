@@ -5,13 +5,13 @@ from .simulation_view import CLOUD_HEIGHT
 
 
 def render_cloud(points, position, size=720, ground_relative_z=False, *, orientation=None, mode='overview',
-                 height_range=CLOUD_HEIGHT):
+                 height_range=CLOUD_HEIGHT, slice_height=True):
     if mode == 'follow':
         if not ground_relative_z:
             raise ValueError('Simulation height slice requires ground-relative coordinates')
         from .simulation_view import render_follow_cloud
         return render_follow_cloud(points, position, [1., 0., 0., 0.] if orientation is None else orientation,
-                                   size, height_range)
+                                   size, height_range, slice_height=slice_height)
     if mode != 'overview':
         raise ValueError('Cloud view must be follow or overview')
     points = np.asarray(points, dtype=float).reshape(-1, 3)

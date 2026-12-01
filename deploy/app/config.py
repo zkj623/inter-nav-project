@@ -1,4 +1,4 @@
-"""Load deployment settings and the optional real-interaction profile."""
+"""Load deployment settings and the box registration."""
 from pathlib import Path
 import math
 import yaml
@@ -15,6 +15,8 @@ def load(directory=None, *, interaction_path=None):
             result[name] = yaml.safe_load(stream)
         if not isinstance(result[name], dict):
             raise ValueError(f'{name}.yaml must contain a mapping')
+    path = Path(interaction_path) if interaction_path is not None else directory/'interaction.yaml'
+    payload = yaml.safe_load(path.read_text())
     def validate(value, path='config'):
         if isinstance(value, dict):
             for key, item in value.items():
@@ -63,6 +65,9 @@ def load(directory=None, *, interaction_path=None):
         raise ValueError('navigation.interaction_enabled must be boolean')
     from deploy.robot.world_boundary import WorldBoundary
     WorldBoundary.from_navigation(result['navigation'])
+    expand = result['navigation'].get('expand_map', False)
+    if type(expand) is not bool or (expand and result['navigation'].get('world_boundary')):
+        raise ValueError('expand_map requires a boolean and an unfenced map')
     if result['robot']['map_frame'] == result['robot']['base_frame']:
         raise ValueError('map_frame and base_frame must differ')
     robot = result['robot']
@@ -91,8 +96,6 @@ def load(directory=None, *, interaction_path=None):
     if nav['success_distance'] > .25 or nav['push_start_speed'] > nav['push_max_speed']:
         raise ValueError('Invalid goal tolerance or push speed range')
     from deploy.interaction.config import configure
-    path = Path(interaction_path) if interaction_path is not None else directory/'interaction.yaml'
-    payload = yaml.safe_load(path.read_text()) if interaction_path is not None or path.exists() else None
     result['interaction'] = configure(result, payload, path.parent, registry_path=path)
     return result
 
