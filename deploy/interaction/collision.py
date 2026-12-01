@@ -12,6 +12,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from grutopia_extension.interactive_navigation.mapping import OccupancyGridMap
+from grutopia_extension.interactive_navigation.online_lidar_evidence import height_above_ground
 from grutopia_extension.interactive_navigation.go2_voronoi_navigation import body_motion_clear
 
 
@@ -29,6 +30,7 @@ class ContactCollisionChecker:
                          if world_boundary is not None else None)
         self.last_scan = None
         self.points = np.empty((0, 3))
+        self.ground_plane = None
         self.top_returns = {}
         self.diagnostic = {'clear': False, 'reason': 'no_contact_scan'}
         self.update_grid_coordinates()
@@ -71,6 +73,7 @@ class ContactCollisionChecker:
         np.clip(self.evidence.log_odds, -4., 4., out=self.evidence.log_odds)
         self.evidence.observed[hit | free] = True
         self.points, self.top_returns = points.copy(), top
+        self.ground_plane = layers.local_ground.plane
 
     @staticmethod
     def _geometry(box):
@@ -129,17 +132,20 @@ class ContactCollisionChecker:
         return (scan_id is not None and scan_id == self.last_scan and len(self.points) > 0
                 and self._surface_measured(box, *self._geometry(box)))
 
-    def obstacles_beside_target(self, box):
+    def _obstacle_band(self, points, ground_plane):
+        heights = height_above_ground(points, ground_plane)
         z0, z1 = self.config.obstacle_height
-        hits = self.points[(self.points[:, 2] >= z0) & (self.points[:, 2] <= z1)]
+        return (heights >= z0) & (heights <= z1)
+
+    def obstacles_beside_target(self, box):
+        hits = self.points[self._obstacle_band(self.points, self.ground_plane)]
         target = self._surface_returns(hits, box, *self._geometry(box), measured_lid=self.top_returns.get(box.id))
         return self.evidence.static_occupied | self._point_mask(hits[~target])
 
-    def surface_cells(self, points, box, *, measured_lid=None):
+    def surface_cells(self, points, box, *, measured_lid=None, ground_plane=None):
         """Attribute obstacle-height hits to the box, retaining mixed cells."""
         dims, rot = self._geometry(box)
-        z0, z1 = self.config.obstacle_height
-        obstacles = points[(points[:, 2] >= z0) & (points[:, 2] <= z1)]
+        obstacles = points[self._obstacle_band(points, ground_plane)]
         on_box = self._surface_returns(obstacles, box, dims, rot, measured_lid=measured_lid)
         hit = self._point_mask(obstacles[on_box])
         mixed = hit & self._point_mask(obstacles[~on_box])
@@ -164,8 +170,7 @@ class ContactCollisionChecker:
             # around the box edges or conceal an obstacle in a mixed cell.
             if not self._surface_measured(target, dims, rot, target_returns):
                 return finish(False, 'target_surface_not_measured')
-            z0, z1 = self.config.obstacle_height
-            non_target = points[(~target_returns) & (points[:, 2] >= z0) & (points[:, 2] <= z1)]
+            non_target = points[(~target_returns) & self._obstacle_band(points, self.ground_plane)]
             current = self._mask(target.xy, dims, rot)
             # Only cells wholly inside the known solid may waive unknown.
             # Boundary cells still require measured free space or target returns.

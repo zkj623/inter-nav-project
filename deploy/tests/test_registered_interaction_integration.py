@@ -539,7 +539,7 @@ def test_stopped_short_of_side_stage_checks_turn_and_centering_before_replanning
         if engine.phase == 'box_turn' or routes:
             break
     accepted = [r for r in engine.events if r['event'] == 'box_turn_from_nearby_stage']
-    if blocked == 'turn':
+    if blocked in ('turn', 'sidestep'):
         assert not accepted and routes and engine.phase == 'box_approach'
     else:
         assert not routes and engine.phase == 'box_turn'
@@ -929,6 +929,9 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
         confirmed = next(e for e in engine.events if e['event'] == 'box_face_confirmed')
         assert abs(aligned['heading_error_rad']) < TRIAL_YAW_TOLERANCE
         assert confirmed['scan_at'] > aligned['time_s']
+        if timed:
+            assert any(e.get('reason') == 'use_confirmed_face_stage' for e in engine.events)
+            assert not any(e.get('to') == 'recover_preparation' for e in engine.events)
         packets = [(p['generated_at'], p) for p in writer.pipe.sent]
         assert stop_at is not None
         sequence = [(packets[0][0], dict(op='arm')), *packets,

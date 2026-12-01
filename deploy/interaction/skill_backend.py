@@ -103,9 +103,9 @@ class SdkPushBackend(PushAsideBackend):
             if not math.isfinite(gap):
                 return False
             if self.timed_face_push:
-                from .first_push import face_dimensions, lower_head_reaches_face
-                half_width = face_dimensions(ctx.box, skill.direction)[1] / 2
-                return abs(landing) <= half_width + 1e-9 and lower_head_reaches_face(ctx, skill.direction, forward)
+                from .first_push import face_dimensions, face_landing_limit, lower_head_reaches_face
+                limit = face_landing_limit(face_dimensions(ctx.box, skill.direction)[1])
+                return abs(landing) <= limit + 1e-9 and lower_head_reaches_face(ctx, skill.direction, forward)
             # At an oblique stand-off, a nose currently inside the side edges
             # may pass outside them by the time it reaches the measured face.
             contact_pose = np.array(ctx.position, dtype=float, copy=True)

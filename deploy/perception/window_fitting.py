@@ -5,6 +5,7 @@ from typing import Optional
 
 import cv2
 import numpy as np
+from scipy.spatial import cKDTree
 
 
 RESOLUTION = .02
@@ -118,12 +119,23 @@ def proposals(points, origin, lengths, region):
         for k in np.flatnonzero(ok):
             i = ix_ok[k]
             hypotheses.append((costs[k], xy[i], angle, centers[i]))
+    if not hypotheses:
+        return []
+    hypotheses.sort(key=lambda value: value[0])
+    centers = np.array([item[3] for item in hypotheses])
+    angles = np.array([item[2] for item in hypotheses])
+    tree = cKDTree(centers)
+    suppressed = np.zeros(len(centers), bool)
     selected = []
-    for item in sorted(hypotheses, key=lambda value: value[0]):
-        _, _, angle, center = item
-        if not any(np.linalg.norm(center - old[3]) < .075 and
-                   face_angle_difference(angle, old[2]) < .13 for old in selected):
-            selected.append(item)
+    # Keep the same lowest-cost hypothesis in each position/angle cluster.
+    # In a corridor the old all-pairs loop compared millions of distant corners.
+    for i, item in enumerate(hypotheses):
+        if suppressed[i]:
+            continue
+        selected.append(item)
+        near = np.asarray(tree.query_ball_point(centers[i], np.nextafter(.075, 0.)))
+        difference = np.abs((angles[near]-angles[i]+np.pi/4) % (np.pi/2)-np.pi/4)
+        suppressed[near[difference < .13]] = True
     return selected
 
 
@@ -131,8 +143,14 @@ def verify(points, sources, origin, lengths, height, guess, theta, config, *, co
     tol = config['residual_threshold_m']
     axes = inward_axes(theta, guess, origin)
     center = guess + axes @ lengths / 2
-    subset = (np.abs(points[:, :2]-center) <= .5*math.hypot(*lengths)+.24).all(axis=1)
+    radius = .5*math.hypot(*lengths)+.24
+    subset = (abs(points[:, 0]-center[0]) <= radius) & (abs(points[:, 1]-center[1]) <= radius)
     local, scan_ids = points[subset], sources[subset]
+    # The final face check requires returns up to the registered height.
+    # A patch of low floor returns alone cannot satisfy it.
+    height_margin = config['height_tolerance_m']
+    if not np.any((local[:, 2] >= height-height_margin) & (local[:, 2] <= height+height_margin)):
+        return None
     middle = (local[:, 2] >= .20*height) & (local[:, 2] <= .85*height)
     xy = local[middle, :2]
     uv = (xy-guess) @ axes
@@ -194,7 +212,6 @@ def verify(points, sources, origin, lengths, height, guess, theta, config, *, co
             return None
         support.append(top_scan)
     inside = (uv >= -tol).all(axis=1) & (uv <= lengths+tol).all(axis=1)
-    height_margin = config['height_tolerance_m']
     if (inside & (local[:, 2] > height+height_margin)).sum() >= minimum:
         return None
     wall = (np.min(np.abs(uv), axis=1) <= tol) & inside
@@ -241,6 +258,13 @@ def _lid_rectangles(points, origin, dimensions, region, config, area_fraction):
     x, y = cells.T
     inside = (x >= 0) & (x < cols) & (y >= 0) & (y < rows)
     x, y, top_ids = x[inside], y[inside], top_ids[inside]
+    if not len(x):
+        return
+    # Leave room for both morphology kernels but avoid rasterizing empty
+    # space out to the sensor's maximum range on every discovery probe.
+    x0, y0 = max(0, x.min()-6), max(0, y.min()-6)
+    cols, rows = min(cols, x.max()+7)-x0, min(rows, y.max()+7)-y0
+    x, y = x-x0, y-y0
     raster = np.zeros((rows, cols), np.uint8)
     raster[y, x] = 1
     kernel = np.ones((3, 3), np.uint8)
@@ -283,14 +307,23 @@ def suspected_lid(points, sources, origin, dimensions, region, config):
         for center, size, _, indices in rectangles:
             if np.any(size < .3*lengths) or np.any(size > lengths+config['extent_tolerance_m']):
                 continue
-            patch = points[indices]
-            stamps = sources[indices]
+            # The lid-height slice also contains the top few centimetres
+            # of a vertical side. Measure the majority horizontal patch.
+            z = points[indices, 2]
+            level = np.median(z)
+            surface = indices[abs(z-level) <= .65*tol]
+            if len(surface) < max(config['min_face_points'], .55*len(indices)):
+                continue
+            patch = points[surface]
+            stamps = sources[surface]
             if len(np.unique(stamps)) < 2 or np.std(patch[:, 2]) > .6*tol:
                 continue
-            slope = np.linalg.lstsq(patch[:, :2]-patch[:, :2].mean(axis=0),
-                                    patch[:, 2]-patch[:, 2].mean(), rcond=None)[0]
+            delta = patch[:, :2]-patch[:, :2].mean(axis=0)
+            slope, _, _, spread = np.linalg.lstsq(delta, patch[:, 2]-patch[:, 2].mean(), rcond=None)
+            if spread[-1] < .08*lengths[1]*np.sqrt(len(patch)):
+                continue
             if np.linalg.norm(slope) <= .10:
-                candidates.append((center, int(stamps.max())))
+                candidates.append((patch[:, :2].mean(axis=0), int(stamps.max())))
         if candidates:
             return min(candidates, key=lambda candidate: np.linalg.norm(candidate[0]-origin[:2]))
     return None

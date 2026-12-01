@@ -1,4 +1,5 @@
 """Read-only window observations alongside the ordinary navigation provider."""
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -46,6 +47,32 @@ def test_box_discovery_follows_robot_away_from_start(mode, offset):
 
 def latest_fit(points, sources, *args):
     return [WindowFit(np.zeros(2), 0., int(sources[-1]), .005)]
+
+
+@pytest.mark.parametrize('still_visible', [True, False])
+def test_accumulated_lid_across_viewpoints_needs_recent_surface_returns(still_visible):
+    config = box_window_config(load())
+    observer = WindowBoxObserver(config)
+    x, y = np.meshgrid(np.linspace(-.39, .39, 44), np.linspace(-.14, .14, 18))
+    lid = np.stack((1+x, y, np.full_like(x, .30)), axis=-1)
+    for i in range(76):
+        packet = scan(i, 10+i/10)
+        lidar = packet.observation['sensors']['lidar']
+        lidar['position'][0] = .2 if i < 36 else -.2
+        points = lid if i < 44 else (lid[::4, ::7] if still_visible else lid[:0])
+        lidar['pointcloud'] = points.reshape(-1, 3)
+        window = observer.buffer.append(packet, packet.captured_at)
+    short = WindowBoxObserver(config)
+    short.evaluate(replace(window, earlier_frames=()), packet.captured_at)
+    assert not short.last_delivery['detections'][0]['valid']
+    observer.evaluate(window, packet.captured_at)
+    row, = observer.last_delivery['detections']
+    assert row['valid'] == still_visible and not row['push_allowed']
+    if still_visible:
+        np.testing.assert_allclose(row['center'], [1., 0., .15], atol=.015)
+        assert row['captured_at'] == packet.lidar_at and observer.last_delivery['window_start_at'] == 10.
+    else:
+        assert 'observation_candidate' not in row
 
 
 def test_sparse_top_confirms_both_ends_of_a_partially_visible_box():

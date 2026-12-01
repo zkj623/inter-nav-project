@@ -62,7 +62,16 @@ def _first_in_bins(indices, bins, *keys):
     return order[np.r_[True, bins[order[1:]] != bins[order[:-1]]]]
 
 
-def online_lidar_masks(config, origin, points, max_range, min_range=.25):
+def height_above_ground(points, plane=None):
+    if plane is None:
+        return points[..., 2]
+    floor = plane[0] * points[..., 0] + plane[1] * points[..., 1] + plane[2]
+    # ROS float32 coordinates and the plane fit can put a boundary return a
+    # few nanometres outside the inclusive band.
+    return np.round(points[..., 2] - floor, decimals=7)
+
+
+def online_lidar_masks(config, origin, points, max_range, min_range=.25, *, ground_plane=None):
     resolution = config.grid_resolution
     shape = (int(np.ceil((config.y_limits[1] - config.y_limits[0]) / resolution)),
              int(np.ceil((config.x_limits[1] - config.x_limits[0]) / resolution)))
@@ -82,7 +91,11 @@ def online_lidar_masks(config, origin, points, max_range, min_range=.25):
     bins = min(config.lidar_scan_bins, config.max_lidar_rays)
     azimuth = ((np.arctan2(delta[:, 1], delta[:, 0]) + np.pi) / (2*np.pi) * bins).astype(int) % bins
     lower, upper = config.obstacle_height
-    measured = np.flatnonzero((distance < max_range*.99) & (points[:, 2] >= lower) & (points[:, 2] <= upper))
+    # Range and azimuth use the physical beam. Height above an affine floor
+    # varies linearly along it, including when the floor slopes.
+    heights = height_above_ground(points, ground_plane)
+    origin_height = height_above_ground(origin, ground_plane)
+    measured = np.flatnonzero((distance < max_range*.99) & (heights >= lower) & (heights <= upper))
     limits = np.full(bins, np.inf)
     if measured.size:
         nearest = _first_in_bins(measured, azimuth, horizontal[measured])
@@ -91,13 +104,13 @@ def online_lidar_masks(config, origin, points, max_range, min_range=.25):
         _mark_cells(hit, cols, rows)
 
     end = np.minimum(np.minimum(1., max_range*.99 / distance), limits[azimuth] / horizontal)
-    dz = delta[:, 2]
+    dz = heights - origin_height
     flat = np.abs(dz) < 1e-9
     slope = np.where(flat, 1., dz)
-    t0, t1 = (lower - origin[2]) / slope, (upper - origin[2]) / slope
+    t0, t1 = (lower - origin_height) / slope, (upper - origin_height) / slope
     first = np.where(flat, 0., np.maximum(0., np.minimum(t0, t1)))
     last = np.where(flat, end, np.minimum(end, np.maximum(t0, t1)))
-    candidates = np.flatnonzero((~flat | (lower <= origin[2] <= upper)) & (last - first >= 1e-8))
+    candidates = np.flatnonzero((~flat | (lower <= origin_height <= upper)) & (last - first >= 1e-8))
     if candidates.size:
         # Retain two actual beams per azimuth, the longest reach and the
         # nearest start (breaking ties by longest reach). A shared beam counts once.

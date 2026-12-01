@@ -37,10 +37,11 @@ class FieldSurvey:
             grid.log_odds[region] = self.grid.log_odds
         self.padding, self.grid = padding, grid
 
-    def scan_masks(self, origin, points, max_range, min_range):
+    def scan_masks(self, origin, points, max_range, min_range, *, ground_plane=None):
         self._ensure_range(max_range)
         grid = self.grid
-        hit, free, stats = online_lidar_masks(grid.config, origin, points, max_range, min_range)
+        hit, free, stats = online_lidar_masks(grid.config, origin, points, max_range, min_range,
+                                              ground_plane=ground_plane)
         grid.observed |= hit | free
         grid.log_odds[hit] += grid.config.occupied_update
         grid.log_odds[free] -= grid.config.free_update

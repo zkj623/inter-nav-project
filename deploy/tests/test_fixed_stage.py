@@ -308,12 +308,12 @@ def test_lid_sidestep_without_progress_holds_its_station_until_a_new_lid():
     assert all(e.get('event') != 'box_stage_reposition' for e in engine.events)
 
 
-@pytest.mark.parametrize('landing,z,blocked,ready', [
-    (.0965, .3696, None, True), (-.15, .3455, None, True), (.15, .3455, None, True),
-    (.151, .3455, None, False),
-    (.04, .40, None, False), (.07, .3455, 'scan', True), (.07, .3455, 'map', True),
+@pytest.mark.parametrize('landing,z,blocked,heading_deg,ready', [
+    (.0965, .3696, None, -6., True), (-.12, .3455, None, -6., True), (.12, .3455, None, -6., True),
+    (.121, .3455, None, -6., False), (-.15, .3455, None, -6., False), (0., .3455, None, 8., False),
+    (.04, .40, None, -6., False), (.07, .3455, 'scan', -6., True), (.07, .3455, 'map', -6., True),
 ])
-def test_blocked_sidestep_hands_a_confirmed_short_face_to_the_timed_controller(landing, z, blocked, ready, monkeypatch):
+def test_blocked_sidestep_hands_a_confirmed_short_face_to_the_timed_controller(landing, z, blocked, heading_deg, ready, monkeypatch):
     from deploy.interaction.motion import SdkNavigationMotion
     from deploy.interaction.profile import ContactProfile
     from deploy.interaction.skill_backend import create_push_skill
@@ -328,9 +328,8 @@ def test_blocked_sidestep_hands_a_confirmed_short_face_to_the_timed_controller(l
     ctx.box = replace(ctx.box, xy=(1.10, 0.), dimensions=(.86, .36, .36), local_dimensions=(.80, .30, .30), center_z=.15)
     ctx.boxes = [ctx.box]
     skill.initial_box = np.array(ctx.box.xy)
-    # A six-degree heading points the nose away from its current lateral
-    # coordinate. Place its projected landing exactly at the requested offset.
-    ctx.heading = math.radians(-6.)
+    # Place the projected landing at the requested offset despite residual yaw.
+    ctx.heading = math.radians(heading_deg)
     ctx.orientation = (math.cos(ctx.heading/2), 0., 0., math.sin(ctx.heading/2))
     ctx.position = np.array([0., landing - .70*math.tan(ctx.heading), z])
     SdkNavigationMotion(profile).bind(ctx.planner)
@@ -365,7 +364,8 @@ def test_blocked_sidestep_hands_a_confirmed_short_face_to_the_timed_controller(l
     ctx.box_observation_id = 'scan:18'
     result = skill.step(ctx)
     if not ready:
-        assert not any(result.velocity) and result.state == 'recheck_lid' and skill.contact_started is None
+        expected = 'refine_heading' if abs(ctx.heading) > skill.config.yaw_tolerance else 'recheck_lid'
+        assert not any(result.velocity) and result.state == expected and skill.contact_started is None
         return
     # The engine owns the timed command and hands it to the writer on this same tick.
     assert result.state == 'engage' and result.events[-1]['scan_at'] > stopped

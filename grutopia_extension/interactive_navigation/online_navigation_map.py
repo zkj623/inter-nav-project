@@ -26,6 +26,10 @@ class OnlineNavigationMap(LayeredNavigationMap):
     def scan_masks(self,origin,points,*,max_range,min_range):
         return online_lidar_masks(self.config,origin,points,max_range,min_range)
 
+    def prepare_scan(self,position,points):
+        """Optional deployment update before object attribution and 2-D ray tracing."""
+        pass
+
     def measured_scan_masks(self,hit,free):
         """Optional observer before object ownership masks are applied."""
         pass
@@ -94,6 +98,7 @@ class OnlineNavigationMap(LayeredNavigationMap):
                 origin=np.asarray(lidar.get('position',observation['position']),float)
                 distances=np.linalg.norm(points[:,:3]-origin,axis=1)
                 returns=points[distances<float(lidar.get('max_range',5.))*.99]
+            self.prepare_scan(observation['position'],returns)
             visible=self._visible_proposals(returns,proposals)
             self.visible_box_ids=[b.id for b in visible]
             self.detected_boxes.update({b.id:b for b in visible})

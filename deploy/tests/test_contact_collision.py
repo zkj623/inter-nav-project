@@ -503,10 +503,21 @@ def test_new_wall_at_launch_shortens_stroke_or_blocks_robot_flank(side_wall):
         assert engine.events[-1]['reason'] == 'no_clear_straight_push'
     else:
         push = engine.skill.timed_push
-        assert engine.execution.active and 0. < velocity[0] <= engine.contact_profile.push_max_mps
+        np.testing.assert_allclose(velocity, [.35, 0., 0.])
+        assert engine.execution.active and push.end_speed < velocity[0]
         assert .10 <= push.distance < plan.push_distance
-        assert push.distance + engine.contact_profile.stopping_distance(
-            push.speed, pushing=True, command_speed=push.speed) < wall[0] - (box.xy[0] + dims[0]/2)
+        stop = lambda v: engine.contact_profile.stopping_distance(v, pushing=True, command_speed=v)
+        reserve = stop(push.end_speed)
+        assert push.distance + reserve < wall[0] - (box.xy[0] + dims[0]/2)
+        engine.push_speed_sent(box.id, interaction_id=engine.interaction_command['id'], worker_at=engine.now)
+        for travel in (0., push.gap - .05, push.gap + .001, push.gap + push.distance - .01):
+            engine.now += .1
+            engine.observation['lidar_captured_at'] = engine.now
+            engine.position[:2] = push.origin + push.forward * travel
+            command = engine._timed_push_step()
+            remaining = push.gap + push.distance - travel
+            assert stop(command[0]) <= remaining + reserve + 1e-9
+            assert command[0] > 0. and not any(command[1:])
 
 
 def test_retreat_uses_translation_stopping_response(monkeypatch):

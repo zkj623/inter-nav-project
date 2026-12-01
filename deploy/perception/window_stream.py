@@ -1,6 +1,6 @@
 """Capture a source-timed LiDAR window while a separate worker fits its newest contents."""
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import threading
 import time
@@ -12,6 +12,7 @@ from .registered_boxes import RegisteredScanReader
 
 
 WINDOW = 1.
+DISCOVERY_HISTORY = 8.  # seconds of registered scans, for the first box location
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,7 @@ class ScanWindow:
     frames: tuple
     ready: bool
     error: Optional[str] = None
+    earlier_frames: tuple = ()
 
 
 class WindowScanBuffer:
@@ -28,12 +30,15 @@ class WindowScanBuffer:
         self.max_gap = config['max_age_s']
         self.history = config['stationary_window_s']
         self.frames = deque()
+        self.keep_earlier = config.get('any_face_top', False)
+        self.earlier = deque()
         self.epoch = 0
         self.started = self.last_now = self.error = None
 
     def clear(self, reason):
         self.epoch += 1
         self.frames.clear()
+        self.earlier.clear()
         self.started = None
         self.error = reason
 
@@ -64,9 +69,20 @@ class WindowScanBuffer:
         if self.started is None:
             self.started = stamp
         while self.frames and self.frames[0][0].captured_at <= stamp-self.history:
-            self.frames.popleft()
+            old, angle = self.frames.popleft()
+            if (self.keep_earlier and old.captured_at > stamp-DISCOVERY_HISTORY and
+                    (not self.earlier or old.captured_at-self.earlier[-1][0].captured_at >= .19)):
+                # Bound the extra history on dense scans. Keep actual returns,
+                # their capture identity and sensor pose.
+                stride = math.ceil(len(old.points) / 4096)
+                if stride > 1:
+                    old = replace(old, points=old.points[::stride].copy())
+                self.earlier.append((old, angle))
+        while self.earlier and self.earlier[0][0].captured_at <= stamp-DISCOVERY_HISTORY:
+            self.earlier.popleft()
         self.frames.append((frame, yaw))
-        return ScanWindow(self.epoch, tuple(self.frames), stamp-self.started >= WINDOW)
+        return ScanWindow(self.epoch, tuple(self.frames), stamp-self.started >= WINDOW,
+                          earlier_frames=tuple(self.earlier))
 
 
 class WindowWorker:

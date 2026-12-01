@@ -1,5 +1,5 @@
 """Multi-scan box observations for mapping and exploration stops."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import time
 
@@ -41,12 +41,17 @@ class WindowTrack:
         if self.seed is not None and now-self.seed.support > self.stationary_window+WINDOW:
             self.clear()
 
-    def independent_lids(self, cloud, labels, frames, row, cfg, *, moving=False):
+    def independent_lids(self, cloud, labels, frames, row, cfg, *, chronological=False):
         # While turning, compare earlier and later scans so a moving outline
         # cannot appear at the same average pose in both groups. At rest,
         # alternating scans cover different strips of the stationary lid.
         fits = []
-        first = labels < len(frames)//2 if moving else labels % 2 == 0
+        if chronological:
+            midpoint = (frames[0][0].captured_at + frames[-1][0].captured_at) / 2
+            split = next(i for i, (f, _) in enumerate(frames) if f.captured_at >= midpoint)
+            first = labels < split
+        else:
+            first = labels % 2 == 0
         for keep in (first, ~first):
             group = labels[keep]
             if not group.size:
@@ -84,7 +89,7 @@ class WindowTrack:
             # The scans are already registered in the experiment frame. Two
             # independently measured rectangles can agree while the robot turns.
             if paired_lids and self.anchor is None:
-                fits = self.independent_lids(cloud, labels, frames, row, cfg, moving=True)
+                fits = self.independent_lids(cloud, labels, frames, row, cfg, chronological=True)
                 if fits:
                     return 'independent_lids', fits
             return 'wait_for_stationary_window', []
@@ -182,6 +187,7 @@ class WindowBoxObserver:
         self.buffer = WindowScanBuffer(self.config)
         self.tracks = {row['id']: WindowTrack(self.config['stationary_window_s']) for row in self.config['boxes']}
         self.epoch = self.buffer.epoch
+        self.last_discovery_probe = -math.inf
         self.last_delivery = self.last_error = None
 
     def invalidate(self, reason):
@@ -214,11 +220,42 @@ class WindowBoxObserver:
             self.evaluate(window, now)
         return (), None
 
+    def _discover_from_history(self, window, frames, rows):
+        """Use older viewpoints only for initial mapping; support must still be recent."""
+        frame = frames[-1][0]
+        stamp = frame.captured_at
+        unlocated = [row for row in rows if row['search_region'] is not None and
+                     self.tracks[row['id']].anchor is None]
+        if (not self.config.get('any_face_top') or self.config['min_confirmations'] != 2 or not unlocated
+                or len(window.frames) < 4 or stamp-self.last_discovery_probe < .30):
+            return {}, {}, frames
+        self.last_discovery_probe = stamp
+        history = window.earlier_frames + window.frames
+        points = np.concatenate([f.points for f, _ in history])
+        sources = np.repeat(np.arange(len(history)), [len(f.points) for f, _ in history])
+        offset = len(history)-len(frames)
+        matches, hints = {}, {}
+        for row in unlocated:
+            key = row['id']
+            # Compare successive viewpoints. Alternating MID-360 sweeps can
+            # repeatedly sample the same strips on one half of the lid.
+            fits = self.tracks[key].independent_lids(points, sources, history, row, self.config, chronological=True)
+            if fits:
+                index = fits[0].support_index
+                if index >= offset and stamp-history[index][0].captured_at < self.config['max_age_s']:
+                    matches[key] = [replace(fits[0], support_index=index-offset)]
+                    continue
+            hint = suspected_lid(points, sources, frame.origin, row['dimensions_m'], row['search_region'], self.config)
+            if hint and hint[1] >= offset and stamp-history[hint[1]][0].captured_at < WINDOW:
+                hints[key] = (hint[0], hint[1]-offset)
+        return matches, hints, history if matches or hints else frames
+
     def evaluate(self, window, now):
         if window.epoch != self.epoch:
             for track in self.tracks.values():
                 track.clear()
             self.epoch = window.epoch
+            self.last_discovery_probe = -math.inf
         if window.error:
             self.last_error, self.last_delivery = window.error, None
             return
@@ -240,11 +277,11 @@ class WindowBoxObserver:
                 start = 1 + max(i for i, at_pose in enumerate(still) if not at_pose)
             frames = frames[start:]
             normal_start -= start
-        first = frames[0][0]
-        matches, methods, hints = {}, {}, {}
         rows = [dict(row, search_region=discovery_region(row, frame, self.world_boundary))
                 for row in self.config['boxes']]
-        if window.ready:
+        matches, hints, evidence_frames = self._discover_from_history(window, frames, rows)
+        methods = dict.fromkeys(matches, 'independent_lids')
+        if window.ready or any(track.last is not None for track in self.tracks.values()):
             cloud = np.concatenate([f.points for f, _ in frames])
             labels = np.repeat(np.arange(len(frames)), [len(f.points) for f, _ in frames])
             short, recent = (sum(len(f.points) for f, _ in frames if stamp-f.captured_at > span)
@@ -258,6 +295,8 @@ class WindowBoxObserver:
                 recent_starts.append((labels.searchsorted(normal_start), 'local_one_second'))
             for row in rows:
                 key = row['id']
+                if key in matches:
+                    continue
                 if row['search_region'] is None:
                     methods[key] = 'outside_registration_region'
                     continue
@@ -269,7 +308,7 @@ class WindowBoxObserver:
                     fits = matches[key]
                     if len(fits) == 1:
                         hints[key] = (fits[0].center, fits[0].support_index)
-                    elif not fits and track.seed is None:
+                    elif not fits and track.seed is None and key not in hints:
                         start = labels.searchsorted(normal_start)
                         hints[key] = suspected_lid(cloud[start:], labels[start:], frame.origin, row['dimensions_m'],
                                                    row['search_region'], self.config)
@@ -331,6 +370,6 @@ class WindowBoxObserver:
         self.last_error = None
         self.last_delivery = dict(geometry_source='window_two_faces', frame='experiment', scan_id=frame.frame_id,
                                   captured_at=stamp, fit_started_at=now, received_at=finished,
-                                  window_start_at=first.captured_at,
-                                  window_scan_count=len(frames), session_id=self.generation,
+                                  window_start_at=evidence_frames[0][0].captured_at,
+                                  window_scan_count=len(evidence_frames), session_id=self.generation,
                                   detections=detections)

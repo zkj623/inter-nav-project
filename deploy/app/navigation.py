@@ -17,6 +17,7 @@ from deploy.app.expanding_map import expand_for_scan, initial_grid
 from deploy.app.field_survey import FieldSurvey
 from deploy.app.narrow_passage import PassageGrid, angle_error, find_passage
 from deploy.perception.box_memory import BoxGuidancePose, BoxMapMemory
+from deploy.perception.local_ground import LocalGround
 from deploy.robot.safety import checked_velocity
 from deploy.interaction.execution import InteractionExecution, TIMED_PUSH_PHASES
 from deploy.interaction.exploration import ExplorationPushRoutes
@@ -27,7 +28,7 @@ from deploy.interaction.motion import SdkSidestep, SdkHeadingTrim, SdkNavigation
 from deploy.interaction.skill_backend import create_push_skill
 from deploy.interaction.first_push import (RegisteredFacePlanner, TimedFacePush, NEARBY_TURN_RADIUS_M, SHORT_END_YAW_TOLERANCE,
                                           SHORT_END_SETTLED_YAW_TOLERANCE, SHORT_END_MAX_STANDOFF_M, SHORT_END_PUSH_DISTANCE_M, SIDE_STAGE_ARRIVAL_M,
-                                          TRIAL_YAW_TOLERANCE, box_stroke_mask, box_stroke_clear, face_dimensions, face_intersection,
+                                          TRIAL_YAW_TOLERANCE, box_stroke_mask, box_stroke_clear, face_dimensions, face_intersection, face_landing_limit,
                                           face_turn_profile, timed_stroke_options, timed_stroke_speed, trial_push_speed)
 from deploy.robot.observation import navigation_lidar
 from deploy.robot.world_boundary import WorldBoundary
@@ -36,6 +37,7 @@ from grutopia_extension.interactive_navigation.box_push_navigation import BoxDec
 
 from grutopia_extension.interactive_navigation.mapping import AStarMapPlanner, MappingConfig, OccupancyGridMap
 from grutopia_extension.interactive_navigation.online_navigation_map import OnlineNavigationMap
+from grutopia_extension.interactive_navigation.online_lidar_evidence import online_lidar_masks
 from grutopia_extension.interactive_navigation.online_navigation_decision import OnlineGoalSelector
 from grutopia_extension.interactive_navigation.side_push_navigation import SidePushPlanner
 from grutopia_extension.interactive_navigation.go2_voronoi_navigation import (
@@ -72,6 +74,7 @@ class DeploymentNavigationMap(OnlineNavigationMap):
         self.field_survey = None
         self.measured_inside = False
         self.has_mapped_floor = False
+        self.local_ground = LocalGround()
         self.map_invalidated_at = -math.inf
         super().__init__(*args, **kwargs)
         self.approach_reference = None
@@ -178,7 +181,8 @@ class DeploymentNavigationMap(OnlineNavigationMap):
         for box in measured.values():
             if box.local_dimensions is None or box.orientation is None or box.center_z is None:
                 continue
-            owned, mixed = self.surface_checker.surface_cells(points, box, measured_lid=self.top_returns.get(box.id))
+            owned, mixed = self.surface_checker.surface_cells(points, box, measured_lid=self.top_returns.get(box.id),
+                                                              ground_plane=self.local_ground.plane)
             owned &= ~self.evidence.static_occupied
             if owned.any():
                 self.planner.measured_box_cells[box.id] = (self.planning_box(box).xy, owned)
@@ -211,10 +215,14 @@ class DeploymentNavigationMap(OnlineNavigationMap):
         return BoxState('__robot__', tuple(self.robot_xy+center*forward),
                         (geometry.x_max-geometry.x_min, 2*geometry.half_width, .5), np.degrees(self.robot_yaw))
 
+    def prepare_scan(self, position, points):
+        self.local_ground.update(points, position)
+
     def scan_masks(self, origin, points, *, max_range, min_range):
         if self.field_survey is None:
-            return super().scan_masks(origin, points, max_range=max_range, min_range=min_range)
-        return self.field_survey.scan_masks(origin, points, max_range, min_range)
+            return online_lidar_masks(self.config, origin, points, max_range, min_range,
+                                      ground_plane=self.local_ground.plane)
+        return self.field_survey.scan_masks(origin, points, max_range, min_range, ground_plane=self.local_ground.plane)
 
     def frontier_grid(self):
         grid = super().frontier_grid()
@@ -1186,10 +1194,9 @@ class NavigationEngine:
                 return False
             if len(fixed) == len(boxes) or connected(boxes):
                 return True
-        # Only moving an eligible box could connect these two cells. Recheck
-        # a rejected push from a new cell or after a short interval. Routine
-        # map revisions while tracking a frontier must not stop the robot every second.
-        key = (start, goal, frozenset(eligible))
+        # The field robot stops to evaluate its push faces. Retry from a new
+        # cell or after the cooldown. The shared selector also retries on a map revision.
+        key = (start, goal, frozenset(eligible), None if self.auto_face else self.layers.global_revision)
         if self._failed_push_probe is not None:
             previous, retry_at = self._failed_push_probe
             if key == previous and self.now < retry_at:
@@ -1293,7 +1300,8 @@ class NavigationEngine:
             return False
         nose = self.position[:2] + self.contact_profile.nose_offset_m * forward
         gap, landing = face_intersection(box, np.asarray(plan.direction), nose, forward)
-        return .20 <= gap <= SHORT_END_MAX_STANDOFF_M and abs(landing) <= face_dimensions(box, plan.direction)[1]/2
+        limit = face_landing_limit(face_dimensions(box, plan.direction)[1])
+        return .20 <= gap <= SHORT_END_MAX_STANDOFF_M and abs(landing) <= limit + 1e-9
 
     def _walk_fixed_stage(self, stage, heading):
         if self.phase == 'box_stage_translate' and self._stage_faces_box():
@@ -1582,7 +1590,7 @@ class NavigationEngine:
         self.sub_reached = False
         if command.status != 'running':
             if (self.auto_face and preparing and not self.execution.active and not self.stroke_dispatched
-                    and command.reason in ('confirmed_landing_outside_face', 'stopped_head_wide_of_face',
+                    and command.reason in ('stopped_head_wide_of_face',
                                            'stopped_head_misses_short_face', 'stopped_pose_outside_standoff_or_heading')):
                 return self._reject_push_face(command.reason)
             if (self.timed_face_push and preparing and not self.execution.active and not self.stroke_dispatched
@@ -1668,8 +1676,7 @@ class NavigationEngine:
             return False
 
         for distance in (planned, *reversed(timed_stroke_options(planned, planner.resolution))):
-            limit = speed if distance >= SHORT_END_PUSH_DISTANCE_M else min(speed, profile.push_max_mps)
-            chosen = timed_stroke_speed(distance, limit, profile, clear)
+            chosen = timed_stroke_speed(distance, speed, profile, clear)
             if chosen is not None:
                 return distance, chosen
         return None
@@ -1684,17 +1691,19 @@ class NavigationEngine:
         speed = min(self.interaction.get('timed_push_speed_mps') or skill.config.push_max_speed,
                     self.config['max_forward_speed'])
         distance = skill.plan.push_distance
+        end_speed = speed
         if self.auto_face:
-            speed = min(speed, getattr(skill.plan, 'timed_speed_mps', None) or speed)
-            fit = self._fit_stroke_at_face(context, forward, gap, distance, speed)
+            # Both the route and the stopped scan must support the terminal speed.
+            end_speed = min(speed, getattr(skill.plan, 'timed_speed_mps', None) or speed)
+            fit = self._fit_stroke_at_face(context, forward, gap, distance, end_speed)
             if fit is None:
                 if self.world_boundary is not None and not self.world_boundary.contains_motion(
                         self.position[:2], self.heading, (1., 0., 0.), gap + distance, self.body_corners):
                     return self._reject_push_face('robot_push_outside_world_boundary')
                 return self._reject_push_face('no_clear_straight_push')
-            distance, speed = fit
+            distance, end_speed = fit
         push = TimedFacePush(context.box, self.position[:2].copy(), gap, distance,
-                             speed, self.now, scan_max_age, forward)
+                             speed, self.now, scan_max_age, forward, end_speed=end_speed, profile=profile)
         if push.duration > profile.max_contact_seconds:
             return self._reject_push_face('timed_push_duration_exceeds_limit')
         if self.auto_face and self.world_boundary is not None:
@@ -1742,7 +1751,10 @@ class NavigationEngine:
             reached_distance = remaining <= 0.
             if push.face_reached_at is not None:
                 # Limit the last control interval to the remaining measured stroke.
-                forward_speed = min(push.speed, max(0., remaining) * self.config['tick_hz'])
+                speed_limit = push.speed_limit(min(remaining, push.distance))
+                forward_speed = min(speed_limit, max(0., remaining) * self.config['tick_hz'])
+            else:
+                forward_speed = min(push.approach_speed, push.speed_limit(remaining))
             if push.face_reached_at is not None and (reached_distance or self.now >= push.face_reached_at + push.stroke_seconds):
                 self.phase = 'push_settle'
                 self.push_stop = MeasuredStopGate(self.contact_profile.settle_seconds)
@@ -1753,7 +1765,8 @@ class NavigationEngine:
         self.interaction_command = self.execution.metadata(self.phase, self.now, scan_at + push.scan_max_age)
         if self.phase == 'timed_push':
             self.interaction_command['forward_duration_s'] = push.duration
-            self.interaction_command['limits'].update(max_vx=push.speed)
+            self.interaction_command['limits'].update(max_vx=push.speed if push.face_reached_at is None
+                                                     else push.speed_limit(push.distance))
             # Only the registered, timed straight stroke has this separate forward limit.
             return self._output_within_boundary(np.array([forward_speed, 0., 0.]))
         if not np.any(self.limiter.command) and self.push_stop.update(
@@ -2204,6 +2217,8 @@ class NavigationEngine:
                                        self.contact_profile, config=skill_config, timed_face_push=self.timed_face_push)
         if self.timed_face_push:
             self.skill.stop_displacement = plan.push_distance
+            if self.phase == 'box_confirm':
+                self.skill.start_at_confirmed_face(self.position, self.current_proposals[plan.box_id], self.now)
         self._use_contact_motion(self.contact_profile)
         if not self.first_push:
             self.execution.start(plan.box_id, self.now)

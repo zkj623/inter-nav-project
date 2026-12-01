@@ -84,6 +84,46 @@ def test_simulation_height_bands_filter_ceiling_and_keep_low_obstacles():
     np.testing.assert_allclose(sorted(display.voxels.points()[:, 2]), sorted(points[:5, 2]))
 
 
+def test_local_floor_keeps_low_obstacles_and_clips_free_rays_on_a_slope():
+    cfg = load()
+    engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
+    x, y = np.meshgrid(np.arange(-2.5, 2.6, .25), np.arange(-2., 2.1, .25))
+
+    def floor(x, y):
+        return .055 + .018*x - .01*y
+
+    ground = np.column_stack((x.ravel(), y.ravel(), floor(x, y).ravel()))
+    targets = np.array([[1.6, .42, .045], [1.8, -.65, .05], [-1.5, .7, .50], [-1.5, -.65, .505]])
+    targets[:, 2] += floor(*targets[:, :2].T)
+    cloud = np.vstack((ground, targets))
+    sample = packet(1, (0., 0.), cloud)
+    engine.observe(sample.observation, sample.captured_at)
+    layers = engine.layers
+    np.testing.assert_allclose(layers.local_ground.plane, [.018, -.01, .055], atol=1e-8)
+    cells = tuple(np.array([engine.planner.cell(p) for p in targets]).T)
+    np.testing.assert_array_equal(layers.measured_hit[cells], [False, True, True, False])
+    assert layers.measured_hit.sum() == 2
+    np.testing.assert_array_equal(engine.contact_collision.evidence.log_odds[cells] > 0, layers.measured_hit[cells])
+    np.testing.assert_array_equal(engine.observation['sensors']['lidar']['pointcloud'], cloud)
+
+    # This beam descends from 40 cm above the local floor to the floor at x=2.
+    # Its last free point is x=1.75, where it crosses the 5 cm lower bound.
+    hit, free, _ = layers.scan_masks((0., 0., floor(0., 0.) + .40),
+                                     [[2., 0., floor(2., 0.)]], max_range=5., min_range=.25)
+    assert not hit.any()
+    assert free[engine.planner.cell((1.65, 0.))] and not free[engine.planner.cell((1.85, 0.))]
+
+    # A low line along one wall cannot establish a floor. Reuse the last
+    # estimate only while still near its supporting measurements.
+    for step, robot_x in ((2, .25), (3, 3.)):
+        wall = np.column_stack((x[0] + robot_x, np.ones(x.shape[1]), np.full(x.shape[1], .10)))
+        sample = packet(step, (robot_x, 0.), wall)
+        engine.observe(sample.observation, sample.captured_at)
+        if step == 2:
+            np.testing.assert_allclose(layers.local_ground.plane, [.018, -.01, .055], atol=1e-8)
+    assert layers.local_ground.plane is None
+
+
 @pytest.mark.parametrize('xy', [(14.35, 13.25), (-14.35, -13.25)])
 def test_growth_keeps_evidence_at_measured_coordinates(xy):
     cfg = load()

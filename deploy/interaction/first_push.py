@@ -16,6 +16,7 @@ from .box_motion import ObservedBoxMotion
 from .collision import box_sweep_space
 from .exploration import PushContinuation
 from .motion import SdkNavigationMotion
+from .profile import ContactProfile
 
 TRIAL_DISTANCE_M = .10
 SHORT_END_PUSH_DISTANCE_M = .40 * 4 / 3
@@ -32,6 +33,7 @@ NEARBY_TURN_RADIUS_M = .16
 MAX_SIDE_STAGE_OFFSET_M = .32
 SHORT_END_MAX_STANDOFF_M = .75
 SHORT_END_CENTER_BAND_M = .05
+FACE_EDGE_MARGIN_M = .03
 
 
 @dataclass(frozen=True)
@@ -47,6 +49,10 @@ def face_dimensions(box, direction):
     axes = rotation(box.orientation)[:2, :2]
     axis = int(np.argmax(abs(direction @ axes)))
     return box.local_dimensions[axis], box.local_dimensions[1-axis]
+
+
+def face_landing_limit(width):
+    return max(0., width / 2 - FACE_EDGE_MARGIN_M)
 
 
 def face_intersection(box, direction, nose, forward):
@@ -96,12 +102,22 @@ class TimedFacePush:
     planned_at: float
     scan_max_age: float
     forward: np.ndarray
+    end_speed: float
+    profile: ContactProfile
     face_reached_at: float | None = None
     sdk_started_at: float | None = None
 
+    def speed_limit(self, remaining):
+        # Invert the profile's stopping distance. The swept corridor includes
+        # the reserve for end_speed beyond the endpoint, plus the travel left.
+        acceleration = self.profile.linear_acceleration_mps2
+        offset = acceleration * self.profile.push_stop_seconds
+        safe_speed = math.sqrt((self.end_speed + offset)**2 + 2*acceleration*max(0., remaining)) - offset
+        return min(self.speed, safe_speed)
+
     @property
     def approach_speed(self):
-        return min(self.speed, SHORT_END_APPROACH_MAX_MPS)
+        return min(self.speed_limit(self.gap + self.distance), SHORT_END_APPROACH_MAX_MPS)
 
     @property
     def approach_timeout(self):
@@ -111,7 +127,7 @@ class TimedFacePush:
     def stroke_seconds(self):
         # Preserve the pre-increase stroke budget on a slowing, loaded gait.
         # The odometry distance limit can finish a faster stroke sooner.
-        return self.distance / self.approach_speed
+        return self.distance / min(self.end_speed, SHORT_END_APPROACH_MAX_MPS)
 
     @property
     def duration(self):
@@ -231,9 +247,10 @@ class RegisteredFacePlanner(SidePushPlanner):
 
     @staticmethod
     def _centering_path_clear(planner, boxes, stage, heading, tangent, lateral, face_width):
-        if abs(lateral) <= face_width / 2:
+        limit = face_landing_limit(face_width)
+        if abs(lateral) <= limit:
             return True
-        band = max(0., face_width / 2 - PushAsideConfig.alignment_tolerance)
+        band = max(0., limit - PushAsideConfig.alignment_tolerance)
         travel = lateral - np.clip(lateral, -band, band)
         return body_translation_recovery_clear(planner, boxes, stage, heading, stage + travel*tangent)
 
@@ -284,8 +301,7 @@ class RegisteredFacePlanner(SidePushPlanner):
             return box_stroke_clear(self, box, direction, boxes, free, profile, sweep)
 
         for stroke in (SHORT_END_PUSH_DISTANCE_M, *timed_stroke_options(SHORT_END_PUSH_DISTANCE_M, self.resolution)):
-            limit = field_speed if stroke == SHORT_END_PUSH_DISTANCE_M else min(field_speed, profile.push_max_mps)
-            speed = timed_stroke_speed(stroke, limit, profile, clear)
+            speed = timed_stroke_speed(stroke, field_speed, profile, clear)
             if speed is None:
                 continue
             destination = np.asarray(box.xy) + direction*stroke
@@ -480,6 +496,19 @@ class FirstPushSkill(PushAsideSkill):
         self.recheck_wide_since = None
         self.timed_push = None
 
+    def start_at_confirmed_face(self, position, box, now):
+        """Continue the measured stop and turn that navigation just completed."""
+        self.stage = np.array(position[:2], copy=True)
+        depth, _ = face_dimensions(box, self.direction)
+        self.anchor = np.asarray(box.xy) - self.direction * (
+            depth/2 + self.backend.nose_offset_m + self.config.front_gap)
+        self.axis = self.tangent.copy()
+        if (self.task_goal - box.xy) @ self.axis < 0:
+            self.axis *= -1
+        self.state, self.state_since = 'settle_alignment', now
+        self.events.append({'skill': self.spec.name, 'object_id': box.id, 'time_s': now, 'retry': self.retries,
+                            'from': 'prepare', 'to': self.state, 'reason': 'use_confirmed_face_stage'})
+
     def _lateral_alignment_error(self, ctx):
         if self.contact_started is None and self.guidance_box is not None:
             ctx = replace(ctx, box=self.guidance_box)
@@ -490,11 +519,11 @@ class FirstPushSkill(PushAsideSkill):
             return super()._lateral_alignment_error(ctx)
         if self.backend.timed_face_push:
             _, landing = self._nose_ray(ctx, forward)
-            half_width = face_dimensions(ctx.box, self.direction)[1] / 2
+            limit = face_landing_limit(face_dimensions(ctx.box, self.direction)[1])
             # During a necessary sidestep, leave room for yaw drift along the
             # stroke if the carton slides along its normal.
             drift = self.plan.push_distance * float(forward @ self.tangent)
-            band = max(0., half_width - 2*self.config.alignment_tolerance)
+            band = max(0., limit - self.config.alignment_tolerance)
             target = np.clip(landing, min(0., -band - min(0., drift)), max(0., band - max(0., drift)))
             return float(target - landing)
         return lateral - .5 * max(0., gap) * float(forward @ self.tangent)
@@ -518,7 +547,7 @@ class FirstPushSkill(PushAsideSkill):
             end = landing + self.plan.push_distance * float(forward @ self.tangent)
             if abs(end) > face_dimensions(ctx.box, self.direction)[1]/2:
                 return False
-        return (.20 <= gap <= self.config.max_engage_standoff and abs(yaw) <= TRIAL_YAW_TOLERANCE
+        return (.20 <= gap <= self.config.max_engage_standoff and abs(yaw) <= self.config.yaw_tolerance
                 and self._contact_face_clear(ctx))
 
     def _push_speed(self, elapsed, attempt_progress):
@@ -592,11 +621,15 @@ class FirstPushSkill(PushAsideSkill):
     def _check_straight_push(self, ctx):
         forward = np.array([math.cos(ctx.heading), math.sin(ctx.heading)])
         gap, _, yaw = self._box_frame(ctx, travel_direction=forward)
-        if abs(yaw) > TRIAL_YAW_TOLERANCE or not .20 <= gap <= self.config.max_engage_standoff:
+        if not .20 <= gap <= self.config.max_engage_standoff:
             return 'stopped_pose_outside_standoff_or_heading'
+        if abs(yaw) > self.config.yaw_tolerance:
+            self.recheck_stopped_at = None
+            self._transition('refine_heading', ctx, 'contact_heading_outside_tolerance')
+            return None
         _, landing = self._nose_ray(ctx, forward)
         if not self._contact_face_clear(ctx):
-            if abs(landing) > face_dimensions(ctx.box, self.direction)[1]/2:
+            if abs(landing) > face_landing_limit(face_dimensions(ctx.box, self.direction)[1]) + 1e-9:
                 return 'stopped_head_wide_of_face'
             return 'stopped_head_misses_short_face'
         self.engage_box_position = np.array(ctx.box.xy)
@@ -740,9 +773,11 @@ class FirstPushSkill(PushAsideSkill):
                 'selected_push_speed_mps': self.config.push_max_speed if self.contact_started is not None else None}
         if self.timed_push is not None:
             push = self.timed_push
-            report['selected_push_speed_mps'] = push.speed
+            stroke_speed = push.speed_limit(push.distance)
+            report['selected_push_speed_mps'] = stroke_speed
             report['timed_push'] = dict(nose_gap_m=push.gap, target_push_m=push.distance,
-                                        speed_mps=push.speed, approach_speed_mps=push.approach_speed, duration_s=push.duration,
+                                        speed_mps=stroke_speed, end_speed_mps=push.end_speed,
+                                        approach_speed_mps=push.approach_speed, duration_s=push.duration,
                                         planned_at=push.planned_at, sdk_started_at=push.sdk_started_at,
                                         approach_timeout_s=push.approach_timeout, face_reached_at=push.face_reached_at,
                                         stroke_seconds=push.stroke_seconds)

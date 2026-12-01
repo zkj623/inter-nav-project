@@ -271,8 +271,8 @@ def run_live(args, config):
             print('点云保留全部高度。', flush=True)
         else:
             low, high = nav['mapping']['obstacle_height']
-            print(f'建图点云相对地面 {point_height[0]:g} 至 {point_height[1]:g} 米，'
-                  f'二维避障使用离地 {low*100:g} 至 {high*100:g} 厘米的回波。', flush=True)
+            print(f'建图点云相对起点地面 {point_height[0]:g} 至 {point_height[1]:g} 米，'
+                  f'二维避障使用当地地面以上 {low*100:g} 至 {high*100:g} 厘米的回波。', flush=True)
         if tracking is not None:
             for row in tracking['boxes']:
                 size = ' × '.join(f'{d * 100:g}' for d in row['dimensions_m'])

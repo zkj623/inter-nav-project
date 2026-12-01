@@ -463,7 +463,10 @@ class NavigationController:
                         print('推箱已停稳，导航正在用新点云检查通往原目标的路线。', flush=True)
                     if kind == 'timed_push_planned':
                         print(f"推前复核通过，距箱面 {event['nose_gap_m']*100:.0f} 厘米，"
+                              f"请求以 {event['approach_speed_mps']*100:.0f} 厘米/秒接近，"
                               f"接触后计划直推 {event['target_push_m']*100:.0f} 厘米。", flush=True)
+                    if kind == 'timed_push_gap_reached':
+                        print(f"里程计测得已向前 {event['forward_travel_m']*100:.0f} 厘米，开始执行箱面后的推进行程。", flush=True)
                     if kind == 'post_push_buffer_recovery':
                         print('Go2 在障碍膨胀区内，正在调整站位。', flush=True)
                     if kind == 'push_face_rejected':
