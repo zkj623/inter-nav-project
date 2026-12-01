@@ -1,8 +1,10 @@
 """Open corridor regression through the field navigation, scan and display interfaces."""
+import json
+
 import numpy as np
 import pytest
 
-from deploy.app.config import load
+from deploy.app.config import REPO, load
 from deploy.app.controller import NavigationController
 from deploy.app.navigation import NavigationEngine
 from deploy.app.tasks import Tasks
@@ -42,24 +44,44 @@ def test_default_map_grows_with_returns_and_never_allocates_to_a_distant_goal():
     assert not engine.layers.observed[engine.planner.cell((12., 1.))]
 
 
-def test_full_height_scan_reaches_display_and_collision_mapping():
+def test_field_height_bands_match_the_delivered_simulation_runs():
+    mapping = load()['navigation']['mapping']
+    for number in range(1, 11):
+        task = f'T{number:02d}'
+        profile = json.loads((REPO/'delivery/inputs'/task/'scene_profile.json').read_text())
+        run = json.loads((REPO/'delivery/evidence'/task/'result.json').read_text())
+        floor = run['ground_height']
+        np.testing.assert_allclose(mapping['point_height'], np.subtract(profile['mapping']['point_height'], floor))
+        np.testing.assert_allclose(mapping['obstacle_height'],
+                                   np.subtract(run['layered_mapping']['obstacle_height_band_m'], floor))
+
+
+def test_simulation_height_bands_filter_ceiling_and_keep_low_obstacles():
     cfg = load()
     nav = cfg['navigation']
     engine = NavigationEngine(nav, cfg['interaction'])
     assert engine.world_boundary is None and box_observation_boundary(cfg) is None
-    assert box_window_height_limits(cfg) is None and engine.layers.startup_clear_area is None
-    points = np.array([[1.2, .15, .50], [1.4, 1.0, 3.1], [1.5, -1., -.17]])
+    assert box_window_height_limits(cfg) == nav['mapping']['point_height'] == [-.11, 1.99]
+    assert nav['mapping']['obstacle_height'] == [.05, .50] and engine.layers.startup_clear_area is None
+    points = np.array([[1.2, .15, .05], [1.4, -.55, .50], [1., .60, .52], [1.8, -.30, 1.99],
+                       [1.1, .45, -.11], [1.5, .25, 3.1], [1.4, -.40, -.12]])
     sample = packet(1, (0., 0.), points)
     scan = sample.navigation_view(nav['mapping']['point_height'])
-    engine.observe(scan.observation, sample.captured_at)
-    np.testing.assert_array_equal(engine.observation['sensors']['lidar']['pointcloud'], points)
+    np.testing.assert_array_equal(scan.observation['sensors']['lidar']['pointcloud'], points[:5])
+    engine.observe(sample.observation, sample.captured_at)
+    np.testing.assert_array_equal(engine.observation['sensors']['lidar']['pointcloud'], points[:5])
     occupied = engine.layers.evidence.occupied_mask()
-    assert [bool(occupied[engine.planner.cell(xy)]) for xy in points] == [True, False, False]
+    assert [bool(occupied[engine.planner.cell(xy)]) for xy in points] == [True, True, False, False, False, False, False]
+    baseline = NavigationEngine(nav, cfg['interaction'])
+    baseline.observe(scan.observation, sample.captured_at)
+    np.testing.assert_array_equal(engine.layers.observed, baseline.layers.observed)
+    np.testing.assert_array_equal(engine.layers.evidence.log_odds, baseline.layers.evidence.log_odds)
     display = FrameRenderer(nav['mapping'], separate_cloud=True)
     display.render(dict(scan=dict(physics_step=1, step=1, captured_at=1., position=[0., 0., .48],
                                   pointcloud=points, max_range=5.), scene=None))
-    assert display.cloud_style['point_ceiling'] is None
-    np.testing.assert_allclose(sorted(display.voxels.points()[:, 2]), sorted(points[:, 2]))
+    assert display.cloud_style['point_ceiling'] == 1.99
+    assert display.cloud_style['height_range'] == [.09, .79]
+    np.testing.assert_allclose(sorted(display.voxels.points()[:, 2]), sorted(points[:5, 2]))
 
 
 @pytest.mark.parametrize('xy', [(14.35, 13.25), (-14.35, -13.25)])

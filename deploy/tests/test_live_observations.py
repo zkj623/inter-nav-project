@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import threading
 import time
 
+import numpy as np
 import pytest
 
 from deploy.app.observations import LiveObservations
@@ -90,16 +91,28 @@ def test_slow_planner_keeps_identity_and_full_rate_recording(live):
     assert evidence.snapshot(time.monotonic())['B1']['invalid_reason'] is None
 
 
-def test_first_push_fits_full_carton_on_the_same_cropped_navigation_scan():
+def test_box_perception_uses_filtered_heights_from_the_same_scan(monkeypatch):
     source, sink = Source(), Sink()
+    source.points = np.vstack([source.points, [1., .5, 3.]])
     provider = RegisteredBoxPerception(config(), synchronous=True)
+    fit = provider.update
+
+    box_scan_tops = {}
+
+    def record_box_input(snapshot, now):
+        box_scan_tops[snapshot.lidar_at] = snapshot.observation['sensors']['lidar']['pointcloud'][:, 2].max()
+        return fit(snapshot, now)
+
+    monkeypatch.setattr(provider, 'update', record_box_input)
     reference = SimpleNamespace(metadata={}, apply=lambda s, *_: s)
     feed = LiveObservations(source, reference, sink, hz=10., max_age=.4, perception=provider,
-                            point_height=[-.1, .19], full_box_scan=True)
+                            point_height=[-.1, .19], window_point_height=[-.1, .60])
     try:
         snapshot, boxes, evidence = wait_for(lambda: read(feed))
         points = snapshot.observation['sensors']['lidar']['pointcloud']
         assert max(points[:, 2]) <= .19
+        assert .48 < box_scan_tops[snapshot.lidar_at] <= .60
+        assert sink.observations[0].observation['sensors']['lidar']['pointcloud'][:, 2].max() == 3.
         assert boxes[0].id == 'B1'
         assert evidence.snapshot(snapshot.captured_at)['B1']['latest_at'] == snapshot.lidar_at
     finally:

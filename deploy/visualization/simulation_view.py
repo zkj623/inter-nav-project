@@ -9,8 +9,8 @@ from grutopia_extension.interactive_navigation.task_video_recording import TaskV
 from grutopia_extension.interactive_navigation.visualization import InteractionVideoRecorder
 
 
-# Default field display. Each run publishes its configured height band.
-CLOUD_HEIGHT = (.10, .28)
+# T01–T10 follow view uses world Z [0.10, 0.80] with the floor at 0.01 m.
+CLOUD_HEIGHT = (.09, .79)
 CLOUD_PALETTE = cv2.applyColorMap(np.arange(256, dtype=np.uint8)[:, None], cv2.COLORMAP_VIRIDIS).reshape(-1, 3)
 CLOUD_STYLE = {'height_range': list(CLOUD_HEIGHT),
                'palette': ['#%02x%02x%02x' % tuple(c[::-1]) for c in CLOUD_PALETTE],

@@ -5,9 +5,10 @@ mapping:
   voxel_size: 0.1
   robot_radius: 0.30
   obstacle_inflation_radius: 0.30
-  # Keep the full cloud. Body-height obstacles block the 2D walking map.
-  obstacle_height: [0.10, 0.60]
-  point_height: null
+  # T01–T10 online mapper, in metres above the calibrated floor.
+  obstacle_height: [0.05, 0.50]
+  # The simulation voxel band is world Z [-0.10, 2.00] with floor Z = 0.01.
+  point_height: [-0.11, 1.99]
   sticky_free_scale: 0.25
 max_forward_speed: 0.80
 max_lateral_speed: 0.30

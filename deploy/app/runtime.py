@@ -81,7 +81,6 @@ def run_replay(args, config):
     operating_map = None if config['navigation'].get('expand_map') else config['navigation']['mapping']
     point_height = config['navigation']['mapping'].get('point_height')
     window_height = box_window_height_limits(config) if tracking is not None else point_height
-    full_box_scan = config['interaction'].get('first_push', False)
     packets = snapshots(args.replay)
     try:
         if paced:
@@ -100,9 +99,9 @@ def run_replay(args, config):
                 check_task_inputs(config['robot'], snapshot)
                 tasks.start('navigate', (*args.goal, float(snapshot.observation['position'][2])), now)
                 started = True
-            perception_scan = aligned_scan if full_box_scan else snapshot
+            perception_scan = snapshot if window_height == point_height else aligned_scan.navigation_view(window_height)
             if window is not None:
-                window_scan = aligned_scan.navigation_view(window_height, boundary)
+                window_scan = perception_scan if boundary is None else perception_scan.navigation_view(None, boundary)
                 window.publish(window_scan, now, recorder)
                 memory.observe(window.last_delivery, now)
             velocity, handoff_event = handoff.update(tasks, perception_scan, now)
@@ -246,7 +245,6 @@ def run_live(args, config):
                 session.event(event, geometry_source='window_two_faces', detections=[], error='等待导航坐标系')
         observations = LiveObservations(sensors, reference, session, hz=nav['tick_hz'],
                                         max_age=robot['max_data_age_s'], perception=perception,
-                                        full_box_scan=config['interaction'].get('first_push', False),
                                         window_point_height=window_height if window_height != point_height else None,
                                         point_height=point_height, world_boundary=boundary, window_submit=window_submit)
         tasks = Tasks(nav, observations if perception is not None else None, interaction=config.get('interaction'),
@@ -271,6 +269,10 @@ def run_live(args, config):
             print('导航地图随机器人移动自动扩展。', flush=True)
         if point_height is None:
             print('点云保留全部高度。', flush=True)
+        else:
+            low, high = nav['mapping']['obstacle_height']
+            print(f'建图点云相对地面 {point_height[0]:g} 至 {point_height[1]:g} 米，'
+                  f'二维避障使用离地 {low*100:g} 至 {high*100:g} 厘米的回波。', flush=True)
         if tracking is not None:
             for row in tracking['boxes']:
                 size = ' × '.join(f'{d * 100:g}' for d in row['dimensions_m'])

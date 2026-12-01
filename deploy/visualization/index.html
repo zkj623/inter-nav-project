@@ -89,7 +89,7 @@ function draw(){const box=canvas.getBoundingClientRect(),w=box.width,h=box.heigh
  canvas.title=follow?'滚轮缩放':'拖动旋转 · 滚轮缩放 · Shift + 拖动平移';
  $('reset').setAttribute('aria-pressed',String(follow));$('fit').setAttribute('aria-pressed',String(autoFit));
  const calibrated=!!data?.cloud?.ground_relative_z, sliced=(heightSlice??Number.isFinite(data?.cloud?.style?.point_ceiling))&&calibrated;
- const style=data?.cloud?.style, [zmin,zmax]=style?.height_range||[.10,.28];
+ const style=data?.cloud?.style, [zmin,zmax]=style?.height_range||[.09,.79];
  const cm=z=>Math.round(100*z)+' cm';
  $('zMin').textContent=cm(zmin);$('zMax').textContent=cm(zmax);
  $('heightBand').setAttribute('aria-pressed',String(sliced));$('heightBand').disabled=!calibrated;

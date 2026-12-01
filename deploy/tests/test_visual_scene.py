@@ -150,8 +150,8 @@ def test_adjusted_boundary_projects_an_interior_obstacle_at_its_world_coordinate
 def test_follow_cloud_height_slice_is_display_only_and_requires_calibration():
     import pytest
     from deploy.visualization.cloud_image import render_cloud
-    points = np.array([[1., 0., .05], [1.5, .3, .50]])
-    extra = np.vstack((points, [[1., 0., -.1], [1., 0., .5001], [1., 0., 1.2]]))
+    points = np.array([[1., 0., .09], [1.5, .3, .79]])
+    extra = np.vstack((points, [[1., 0., .0899], [1., 0., .7901], [1., 0., 3.1]]))
     before = extra.copy()
     arguments = dict(position=[0., 0., .3], orientation=[1., 0., 0., 0.],
                      ground_relative_z=True, mode='follow')

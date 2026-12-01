@@ -2260,7 +2260,11 @@ class NavigationEngine:
             path, details = local_guidance_path(self.planner, self.position[:2], self.layers.global_path,
                                                self.layers.current_boxes, self.heading, self.layers.local_radius)
             self.layers.local_path = details.get('local_prefix', ())
-            if path:
+            # An identical local path must keep its measured blockage history.
+            # Restarting it every second prevents the frontier rejection from firing.
+            blocked_on_same_path = (detail.get('blocked_ticks', 0) > 0 and
+                                    self.tracker._planned_path == tuple(tuple(p[:2]) for p in path))
+            if path and not blocked_on_same_path:
                 self.tracker = self._tracker(path, short_goal=self.goal_kind != 'task')
                 self.layers.local_replans += 1
             self.last_replan = self.now

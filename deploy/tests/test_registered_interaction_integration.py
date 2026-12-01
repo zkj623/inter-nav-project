@@ -631,10 +631,11 @@ def test_first_push_dispatch_review_and_same_goal_replan():
                          [(False, None, None), (True, None, None), (True, 12., None),
                           (True, None, 'upper_short_end'), (True, 4.8, 'upper_short_end'),
                           (True, 6.7, 'upper_short_end'), (True, 4.8, 'auto'), (True, 4.8, 'auto_retry'),
-                          (True, 4.8, 'auto_rotated'), (True, 4.8, 'auto_frontier')],
+                          (True, 4.8, 'auto_rotated'), (True, 4.8, 'auto_frontier'),
+                          (True, 4.8, 'auto_frontier_sparse')],
                          ids=['visible_face', 'remembered_face', 'imperfect_contact_pose', 'upper_short_end',
                               'lid_only', 'lid_only_settled_at_6_7_deg', 'auto_long_face', 'auto_reselect_after_boundary_veto',
-                              'auto_rotated_away_from_start', 'auto_push_to_explore'])
+                              'auto_rotated_away_from_start', 'auto_push_to_explore', 'auto_push_to_explore_missing_returns'])
 def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory, initial_error_deg, face_mode, monkeypatch):
     from deploy.app.config import ROOT, load
     from deploy.interaction.config import tracking_config
@@ -679,7 +680,7 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
     layers = engine.layers
     layers.observed[layers.interior] = True
     layers.evidence.log_odds[layers.interior] = -4.
-    frontier = face_mode == 'auto_frontier'
+    frontier = face_mode in ('auto_frontier', 'auto_frontier_sparse')
     if frontier:
         # The survey covered this corridor, with measured walls around it.
         # Unknown space outside the building is not an observation target.
@@ -944,12 +945,18 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
             nav_pose, nav_yaw = engine.position.copy(), engine.heading
             command = np.zeros(3)
             resumed = explored_after_push = False
-            for step in range(400):
-                t = nav_start + step*.1
+            step_seconds = .1
+            # Sparse scans can require trying several frontiers. The field
+            # task's own deadline bounds this run, including the initial push.
+            nav_steps = 400
+            if face_mode == 'auto_frontier_sparse':
+                nav_steps = int((nav['task_timeout_s'] - nav_start) / step_seconds)
+            for step in range(nav_steps):
+                t = nav_start + step*step_seconds
                 c, s = np.cos(nav_yaw), np.sin(nav_yaw)
                 axes = np.array([[c, -s], [s, c]])
-                nav_pose[:2] += .1 * (axes @ command[:2])
-                nav_yaw += .1 * command[2]
+                nav_pose[:2] += step_seconds * (axes @ command[:2])
+                nav_yaw += step_seconds * command[2]
                 fresh = dict(obs, position=nav_pose.copy(), orientation=[np.cos(nav_yaw/2), 0., 0., np.sin(nav_yaw/2)],
                              velocity=command.copy(), body_linear_velocity=[*command[:2], 0.],
                              body_angular_velocity=[0., 0., command[2]], lidar_captured_at=t,
@@ -970,7 +977,14 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
                     local_xy = (rays[:, :, :2] - (offset + frame @ center)) @ frame
                     blocked |= ((abs(local_xy[:, :, 0]) <= depth/2) & (abs(local_xy[:, :, 1]) <= width/2)
                                 & (rays[:, :, 2] <= .30))
-                    fresh['sensors']['lidar']['pointcloud'] = floor[~blocked.any(axis=1)]
+                    hit = blocked.any(axis=1)
+                    if face_mode == 'auto_frontier_sparse':
+                        points = floor[~hit]
+                    else:
+                        # Each occluded ray returns its first wall or carton surface.
+                        points = floor.copy()
+                        points[hit] = rays[hit, blocked[hit].argmax(axis=1)]
+                    fresh['sensors']['lidar']['pointcloud'] = points
                 command = engine.update(fresh, t, boxes, recognition)
                 if frontier and engine.decision.get('kind') == 'explore':
                     explored_after_push = True

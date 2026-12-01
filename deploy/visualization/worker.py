@@ -16,8 +16,7 @@ class FrameRenderer:
     def __init__(self, config, separate_cloud):
         self.separate_cloud = separate_cloud
         self.voxels = VoxelPointCloudMap(MappingConfig(**config)) if separate_cloud else None
-        self.cloud_style = {**CLOUD_STYLE, 'height_range': config.get('obstacle_height', CLOUD_STYLE['height_range']),
-                            'point_ceiling': (config.get('point_height') or (None, None))[1]}
+        self.cloud_style = {**CLOUD_STYLE, 'point_ceiling': (config.get('point_height') or (None, None))[1]}
         self.cloud_step = None
         self.cloud_at = None
 
