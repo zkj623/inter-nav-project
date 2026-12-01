@@ -217,18 +217,18 @@ def verify(points, sources, origin, lengths, height, guess, theta, config, *, co
                      'top_and_side' if use_top else 'two_sides')
 
 
-def top_side_boxes(points, sources, origin, dimensions, region, config):
-    """Find a bounded horizontal patch and verify its footprint and support."""
+def _lid_rectangles(points, origin, dimensions, region, config, area_fraction):
+    """Group measured points at lid height and estimate their horizontal extent."""
     height = dimensions[2]
     tol = config['residual_threshold_m']
     if origin[2] <= height+tol:
-        return []
+        return
     lengths = np.sort(dimensions[:2])[::-1]
     minimum = config['min_face_points']
     height_band = min(config['height_tolerance_m'], 1.75*tol)
     top_ids = np.flatnonzero(np.abs(points[:, 2]-height) <= height_band)
     if len(top_ids) < minimum:
-        return []
+        return
     top = points[top_ids]
     # Form components before checking the center against the search region.
     # The halo contains the full footprint plus continuation outside its edges.
@@ -246,32 +246,73 @@ def top_side_boxes(points, sources, origin, dimensions, region, config):
     kernel = np.ones((3, 3), np.uint8)
     # A grazing scan can split one lid into strips. The wider closing
     # proposes a rectangle only. Its raw top and a real side must both fit.
-    found = []
     for close_cells in ((3, 5) if config.get('any_face_top') else (3,)):
         filled = cv2.morphologyEx(raster, cv2.MORPH_CLOSE, np.ones((close_cells, close_cells), np.uint8))
         patches = cv2.morphologyEx(filled, cv2.MORPH_OPEN, kernel)
         count, labels, stats, _ = cv2.connectedComponentsWithStats(patches)
         membership = labels[y, x]
+        rectangles = []
         for label in range(1, count):
-            if stats[label, cv2.CC_STAT_AREA]*step**2 < .45*np.prod(lengths):
+            if stats[label, cv2.CC_STAT_AREA]*step**2 < area_fraction*np.prod(lengths):
                 continue
             indices = top_ids[membership == label]
             if len(indices) < minimum:
                 continue
             xy = np.ascontiguousarray(points[indices, :2], np.float32)
-            center, size, angle = cv2.minAreaRect(xy)
-            if (not xmin <= center[0] <= xmax or not ymin <= center[1] <= ymax
-                    or np.any(abs(np.sort(size)[::-1]-lengths) > config['extent_tolerance_m'])):
+            _, _, angle = cv2.minAreaRect(xy)
+            radians = math.radians(angle)
+            axes = np.array([[math.cos(radians), -math.sin(radians)],
+                             [math.sin(radians), math.cos(radians)]])
+            # Isolated edge returns stretch a bounding rectangle. Measure the
+            # same 1st–99th percentile span used by the subsequent surface fit.
+            low, high = np.quantile(xy @ axes, [.01, .99], axis=0)
+            center = ((low + high) * .5) @ axes.T
+            size = high - low
+            if xmin <= center[0] <= xmax and ymin <= center[1] <= ymax:
+                angle = math.radians(angle + (90. if size[1] > size[0] else 0.)) % math.pi
+                rectangles.append((center, np.sort(size)[::-1], angle, indices))
+        yield close_cells, rectangles
+
+
+def suspected_lid(points, sources, origin, dimensions, region, config):
+    """A partial flat patch can request a better view without establishing a box pose."""
+    lengths = np.sort(dimensions[:2])[::-1]
+    tol = config['residual_threshold_m']
+    for _, rectangles in _lid_rectangles(points, origin, dimensions, region, config, .15):
+        candidates = []
+        for center, size, _, indices in rectangles:
+            if np.any(size < .3*lengths) or np.any(size > lengths+config['extent_tolerance_m']):
                 continue
-            angle = math.radians(angle + (90. if size[1] > size[0] else 0.)) % math.pi
-            fit = verify_top_side(points, sources, origin, lengths, height, np.array(center), angle, config)
+            patch = points[indices]
+            stamps = sources[indices]
+            if len(np.unique(stamps)) < 2 or np.std(patch[:, 2]) > .6*tol:
+                continue
+            slope = np.linalg.lstsq(patch[:, :2]-patch[:, :2].mean(axis=0),
+                                    patch[:, 2]-patch[:, 2].mean(), rcond=None)[0]
+            if np.linalg.norm(slope) <= .10:
+                candidates.append((center, int(stamps.max())))
+        if candidates:
+            return min(candidates, key=lambda candidate: np.linalg.norm(candidate[0]-origin[:2]))
+    return None
+
+
+def top_side_boxes(points, sources, origin, dimensions, region, config):
+    """Require measured dimensions and surface support before voting for a box."""
+    lengths = np.sort(dimensions[:2])[::-1]
+    xmin, xmax, ymin, ymax = region
+    for close_cells, rectangles in _lid_rectangles(points, origin, dimensions, region, config, .45):
+        found = []
+        for center, size, angle, _ in rectangles:
+            if np.any(abs(size-lengths) > config['extent_tolerance_m']):
+                continue
+            fit = verify_top_side(points, sources, origin, lengths, dimensions[2], center, angle, config)
             if fit is None or (close_cells > 3 and fit.surfaces != 'top_and_side'):
                 continue
             if xmin <= fit.center[0] <= xmax and ymin <= fit.center[1] <= ymax:
                 found.append(fit)
         if found:
-            break
-    return found
+            return found
+    return []
 
 
 def verify_top_side(points, sources, origin, lengths, height, center, angle, config):

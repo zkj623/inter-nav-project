@@ -80,6 +80,7 @@ class Snapshot:
     geometry_calibrated: bool = True
     planning_frame: str = "unknown"
     coordinate_transform: dict | None = None
+    source_ground_z: float | None = None
 
     def below_ceiling(self, ceiling):
         return self.navigation_view(ceiling)
@@ -199,6 +200,8 @@ class ExperimentFrame:
             return snapshot
         if self.metadata is None:
             snapshot.require_fresh(now, max_age)
+            if self.ground_z is None:
+                self.ground_z = snapshot.source_ground_z
             if self.ground_z is None or not np.isfinite(self.ground_z):
                 raise ValueError('Experiment frame requires calibrated source ground_z')
             if not snapshot.planning_frame or snapshot.planning_frame == self.name:

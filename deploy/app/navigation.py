@@ -434,8 +434,8 @@ class NavigationEngine:
     def mapped_route_control(self):
         """These phases track surveyed floor with odometry, including the approach to a box."""
         return (self.layers.has_mapped_floor and not self.execution.active and not self.execution.awaiting_stop
-                and self.phase in ('decide', 'navigate', 'replan_frontier', 'cross_passage', 'box_approach',
-                                   'box_stage_brake', 'box_stage_translate', 'box_turn'))
+                and self.phase in ('decide', 'navigate', 'observe_box_candidate', 'inspect_blocking_box', 'replan_frontier', 'cross_passage',
+                                   'box_approach', 'box_stage_brake', 'box_stage_translate', 'box_turn'))
 
     @property
     def path(self):
@@ -571,6 +571,10 @@ class NavigationEngine:
         self.planner.find_measured_pivot_shift = partial(MeasuredPivotShift.find, limiter=self.limiter)
         self.tracker = None
         self._prepared_tracker = None
+        self.observation_hold = None
+        self.failed_candidate_views = {}
+        self.box_viewpoints_tried = {}
+        self.box_view_started = None
         self.skill = None
         self.narrow = None
         self.narrow_attempt = None
@@ -984,6 +988,42 @@ class NavigationEngine:
             self.layers.current_boxes, self.limiter, self.now)
         return self._output(command)
 
+    def _observe_box_candidate(self):
+        if self.observation_hold is not None:
+            key, deadline = self.observation_hold
+            confirmed = key in self.box_memory.locations(self.now)
+            if confirmed or self.now >= deadline:
+                self.events.append(dict(event='box_observation_finished', time_s=self.now, object_id=key,
+                                        reason='confirmed' if confirmed else 'timeout'))
+                if not confirmed:
+                    self.failed_candidate_views.setdefault(key, []).append((self.position[:2].copy(), self.heading))
+                self.observation_hold = None
+                self.phase = 'decide'
+                self.next_decision = self.now
+                return False
+            return True
+        if not (self.auto_face and self.phase == 'navigate' and self.goal_kind in ('frontier', 'task')):
+            return False
+        candidates = self.box_memory.observation_candidates(self.now)
+        for key in sorted(candidates, key=lambda k: np.linalg.norm(self.position[:2]-candidates[k])):
+            if key not in self.registered_ids or any(
+                    np.linalg.norm(self.position[:2]-xy) < self.mapping_config.robot_radius
+                    and abs(angle_error(self.heading, yaw)) < math.radians(30)
+                    for xy, yaw in self.failed_candidate_views.get(key, ())):
+                continue
+            # Allow braking and both independent stationary observation windows.
+            tracking = self.interaction.get('tracking', {})
+            timeout = 1. + tracking.get('min_confirmations', 2)*tracking.get('stationary_window_s', 1.)
+            self.observation_hold = key, self.now+timeout
+            self.phase = 'observe_box_candidate'
+            self.tracker = None
+            self.layers.global_path = self.layers.local_path = ()
+            self.layers.decision = dict(kind='wait', reason='confirming_box_candidate', object_id=key)
+            self.events.append(dict(event='box_observation_started', time_s=self.now, object_id=key,
+                                    candidate_xy=list(candidates[key])))
+            return True
+        return False
+
     def _use_contact_motion(self, profile):
         if self.first_push:
             SdkNavigationMotion(profile).bind(self.planner)
@@ -1057,7 +1097,7 @@ class NavigationEngine:
             final_task_goal=None if short_goal else self.goal[:2])
 
     def _reject_failed_frontier(self, detail):
-        if self.goal_kind != 'frontier' or not detail.get('needs_replan'):
+        if self.goal_kind not in ('frontier', 'box_view') or not detail.get('needs_replan'):
             return False
         failure = self.selector.consume_execution_failure(self.endpoint, self.layers.observed.sum(), detail)
         if failure is None:
@@ -1093,7 +1133,7 @@ class NavigationEngine:
             if self.phase != 'navigate' or tracker is None or tracker is self._prepared_tracker:
                 return
             self.last_tracking = self._preview_tracker(tracker)
-            if self.goal_kind == 'frontier' and self.selector.execution_failure_reason(self.last_tracking):
+            if self.goal_kind in ('frontier', 'box_view') and self.selector.execution_failure_reason(self.last_tracking):
                 # The Voronoi guide can add a corner to a short approach.
                 # Try the selector's A* route on the current observed map too.
                 with self.layers.global_planning() as boxes:
@@ -1137,16 +1177,16 @@ class NavigationEngine:
             if len(fixed) == len(boxes) or connected(boxes):
                 return True
         # Only moving an eligible box could connect these two cells. Recheck
-        # a rejected push when the map, robot cell or eligibility changes.
-        # A short retry also picks up sub-cell changes in the fitted geometry.
-        key = (self.layers.global_revision, start, goal, frozenset(eligible))
+        # a rejected push from a new cell or after a short interval. Routine
+        # map revisions while tracking a frontier must not stop the robot every second.
+        key = (start, goal, frozenset(eligible))
         if self._failed_push_probe is not None:
             previous, retry_at = self._failed_push_probe
             if key == previous and self.now < retry_at:
                 return False
         self._planning_boundary('frontier_reconsideration')
         if self.auto_face:
-            plan = self._auto_push_plan()
+            plan, _, _ = self._auto_push_options()
             feasible = plan is not None and plan.continuation.frontier_xy is None
         else:
             feasible = self.selector.task_decision(self.layers, self.position[:2], self.goal[:2]) is not None
@@ -1656,6 +1696,8 @@ class NavigationEngine:
         self.layers.has_mapped_floor = False
         self.layers.map_invalidated_at = cutoff
         key = push.box.id
+        self.failed_candidate_views.pop(key, None)
+        self.box_viewpoints_tried.pop(key, None)
         self.box_memory.reset_after_push(key, push.box.xy, np.asarray(push.box.xy) + push.forward * push.distance,
                                          cutoff, search_timeout)
         swept = (box_stroke_mask(self.planner, push.box, push.forward, push.distance, self.contact_profile.stop_margin_m)
@@ -1839,15 +1881,52 @@ class NavigationEngine:
                                   heading_error_rad=error, distance_m=float(distance))
         return self._output(command)
 
-    def _auto_push_plan(self):
+    def _auto_push_options(self, *, inspect_blocker=False):
         free = self.planner.free
         with self.layers.global_planning() as boxes:
             routes = ExplorationPushRoutes(self.layers, self.selector, self.position[:2], self.goal[:2], boxes)
-            return self.planner.first_contact_plan(
+            plan = self.planner.first_contact_plan(
                 self.position[:2], boxes, self.trial_targets, self.planner.box_free & free, self.contact_profile,
                 auto_push_speed=self.interaction['timed_push_speed_mps'], goal=self.goal[:2], exploration=routes,
                 rejected_faces=self.rejected_push_faces,
                 guidance_boxes={key: pose.recent(self.now) for key, pose in self.guidance_poses.items()})
+            blockers = routes.blocking_boxes(self.trial_targets) if inspect_blocker else []
+            view = None
+            if plan is None and blockers:
+                view = routes.box_viewpoint(blockers, self.box_viewpoints_tried, self.contact_profile)
+            return plan, [box.id for box in blockers], view
+
+    def _look_at_blocking_box(self, recognition):
+        box = self.layers.detected_boxes.get(self.layers.decision['box_id'])
+        window = self.interaction['tracking']['stationary_window_s']
+        if self.box_view_started is None:
+            self.box_view_started = self.now
+            self.box_view_aligned = None
+        yaw_speed = min(.5, self.velocity_limits['max_wz'])
+        if box is not None and self.now-self.box_view_started < math.pi/yaw_speed + 2*window:
+            delta = np.asarray(box.xy) - self.position[:2]
+            error = angle_error(math.atan2(delta[1], delta[0]), self.heading)
+            if abs(error) > math.radians(10):
+                self.box_view_aligned = None
+                if np.linalg.norm(self.linear[:2]) > .05:
+                    return self._brake()
+                command, safe = checked_contact_turn_command(
+                    (0., 0., np.clip(1.5*error, -yaw_speed, yaw_speed)), self.position, self.heading,
+                    self.planner, self.layers.current_boxes, self.limiter, self.now)
+                if safe:
+                    return self._output(command)
+            else:
+                if np.linalg.norm(self.linear[:2]) > .05 or abs(self.angular[2]) > math.radians(5):
+                    self.box_view_aligned = None
+                    return self._brake()
+                if self.box_view_aligned is None:
+                    self.box_view_aligned = self.now
+                if self.map_observed_at is None or self.map_observed_at-self.box_view_aligned < window:
+                    return self._brake()
+        self.phase = 'decide'
+        self.next_decision = self.now
+        self.tracker = None
+        return self._decide(recognition)
 
     def _auto_decision(self, recognition):
         start, goal = self.position[:2], self.goal[:2]
@@ -1858,12 +1937,20 @@ class NavigationEngine:
                 return self._apply_decision(BoxDecision('navigate', reason), goal, recognition, planned_path=path)
         if not self.full_motion_feedback:
             return self._apply_decision(BoxDecision('wait', 'waiting_for_motion_feedback'), None, recognition)
-        walk, endpoint = self.selector.frontier_decision(self.layers, start, goal)
         exhausted = self.trial_targets and all(len(self.rejected_push_faces.get(key, ())) >= 4 for key in self.trial_targets)
-        plan = self._auto_push_plan() if self.trial_targets and not exhausted else None
-        if plan is not None and plan.continuation.frontier_xy is not None and walk.kind == 'explore':
-            if walk.explanation['frontier_cost'] <= plan.score:
-                plan = None
+        plan, blockers, view = self._auto_push_options(inspect_blocker=True) if self.trial_targets else (None, [], None)
+        if view is not None:
+            _, key, xy, path = view
+            detail = dict(box_id=key, frontier_goal=xy.tolist(), push_check='no_executable_face')
+            return self._apply_decision(BoxDecision('explore', 'inspect_blocking_box', explanation=detail),
+                                        xy, recognition, planned_path=path)
+        # For a proven blocker, an alternative frontier must make progress
+        # toward the goal. A cheaper trip down the opposite corridor cannot win.
+        if plan is None or (plan.continuation.frontier_xy is not None and plan.box_id not in blockers):
+            walk, endpoint = self.selector.frontier_decision(self.layers, start, goal, max_goal_distance=(
+                np.linalg.norm(start-goal) if blockers else None))
+            if plan is not None and walk.kind == 'explore' and walk.explanation['frontier_cost'] <= plan.score:
+                return self._apply_decision(walk, endpoint, recognition)
         if plan is not None:
             frontier = plan.continuation.frontier_xy
             reason = 'push_to_open_frontier' if frontier is not None else 'automatic_face_approach'
@@ -1875,7 +1962,7 @@ class NavigationEngine:
             return self._apply_decision(BoxDecision('push', reason, push=plan, explanation=detail), None, recognition)
         if walk.kind == 'explore':
             return self._apply_decision(walk, endpoint, recognition)
-        reason = ('all_push_faces_rejected' if exhausted else
+        reason = ('waiting_for_blocking_box_scan' if blockers else 'all_push_faces_rejected' if exhausted else
                   'no_reachable_push_face' if self.trial_targets else 'waiting_for_exploration_scan')
         return self._apply_decision(BoxDecision('wait', reason), None, recognition)
 
@@ -2060,6 +2147,9 @@ class NavigationEngine:
         self.layers.decision = {**(decision.explanation or {}), 'kind': decision.kind,
                                 'reason': decision.reason, 'decision_time_s': self.now}
         event = {'event': 'decision', 'time_s': self.now, 'kind': decision.kind, 'reason': decision.reason}
+        if decision.reason == 'inspect_blocking_box':
+            event.update(box_id=decision.explanation['box_id'], viewpoint_xy=list(endpoint),
+                         push_check=decision.explanation['push_check'])
         if decision.kind == 'push':
             event.update(box_id=decision.push.box_id, approach_xy=list(decision.push.approach_xy),
                          push_direction=list(decision.push.direction), push_distance_m=decision.push.push_distance)
@@ -2103,7 +2193,13 @@ class NavigationEngine:
             return self._brake()
         self.endpoint = tuple(endpoint)
         self.goal_kind = 'frontier' if decision.kind == 'explore' else 'task'
+        if decision.reason == 'inspect_blocking_box':
+            self.goal_kind = 'box_view'
+            self.box_view_started = None
+            self.box_viewpoints_tried.setdefault(decision.explanation['box_id'], []).append(np.asarray(endpoint).copy())
         path = self._route(endpoint) if planned_path is None else planned_path
+        if planned_path is not None:
+            self.layers.global_path, self.layers.local_path = path, ()
         if not path:
             if self.goal_kind == 'frontier':
                 self.selector.defer_frontier(endpoint, self.now)
@@ -2191,7 +2287,8 @@ class NavigationEngine:
             self.phase = 'decide'
         attitude = self.attitude.update(
             self.position, self.orientation,
-            enabled=navigation_recovery_enabled(self.phase, None if self.skill is None else self.skill.state))
+            enabled=self.observation_hold is not None or self.phase == 'inspect_blocking_box' or
+                    navigation_recovery_enabled(self.phase, None if self.skill is None else self.skill.state))
         if attitude['state'] == 'failed':
             return self._finish(False, 'attitude_recovery_timeout')
         if attitude['state'] == 'hold':
@@ -2221,8 +2318,14 @@ class NavigationEngine:
                 return self._finish(True, 'goal_reached_and_stopped')
             return self._brake()
         self.goal_stop.reset()
+        if self._observe_box_candidate():
+            return self._brake()
         if self.phase == 'decide':
             return self._decide(recognition)
+        if self.phase == 'inspect_blocking_box' or (
+                self.goal_kind == 'box_view' and np.linalg.norm(self.position[:2]-self.endpoint) < .25):
+            self.phase = 'inspect_blocking_box'
+            return self._look_at_blocking_box(recognition)
         if self.goal_kind == 'passage_entry' and self.passage is not None:
             arrived = self.passage.observe_entry(self.position, self.linear, self.angular, self.tilt, self.now,
                                                  heading=self.heading, command=self.limiter.command)

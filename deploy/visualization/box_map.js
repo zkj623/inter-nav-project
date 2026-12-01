@@ -83,7 +83,7 @@ class BoxMapOverlay {
       const fresh = !stale && row?.valid
         && row.captured_at <= now && now < row.expires_at;
       if (fresh) nextExpiry = Math.min(nextExpiry, row.expires_at);
-      const label = '箱位 ' + id;
+      const label = (fresh ? '箱位 ' : '上次确认箱位 ') + id;
       labels.push(label);
       const points = corners.map(pixel);
       const xs = points.map(p => p[0]), ys = points.map(p => p[1]);

@@ -81,6 +81,7 @@ class RosSensors:
         self.frame_ready = threading.Condition(self.lock)
         self.matched_scan = None
         self.last_delivered_scan = None
+        self.floor_samples = []
         self.registered_poses = deque(maxlen=8)
         self.registered_scans = deque(maxlen=8)
         self.previous_scan_end_at = None
@@ -286,6 +287,24 @@ class RosSensors:
             self.frame_ready.wait_for(lambda: frame_id() != seen, timeout=max(0., timeout))
             return frame_id()
 
+    def _retry_floor(self, points, stamp, position, orientation, linear, angular):
+        # Use distinct stationary, paired scans. A failed window only delays
+        # initialization; a successful floor remains fixed for this session.
+        samples = self.floor_samples
+        if np.linalg.norm(linear) > .05 or np.linalg.norm(angular) > .10:
+            samples.clear()
+            return
+        if self.mount is not None:
+            position = position + rotation(orientation) @ self.mount.imu_in_body
+        if samples and (stamp - samples[-1][0] > self.config['max_data_age_s'] * 1e9
+                        or np.linalg.norm(position - samples[0][1]) > .05):
+            samples.clear()
+        samples.append((stamp, position, points))
+        if len(samples) == 20:
+            self.config['ground_z'] = registered_floor_height(
+                np.concatenate([s[2] for s in samples]), np.median([s[1] for s in samples], axis=0))
+            samples.clear()
+
     def latest(self):
         if self.continuity.fault:
             raise ValueError(self.continuity.fault)
@@ -299,7 +318,6 @@ class RosSensors:
             lidar = dict(lidar)
             self._pair_error = None
             offset = self.config['lidar_origin_offset_base_m']
-            calibrated = offset is not None and self.config['ground_z'] is not None
             # Missing calibration permits recording only; runtime must not build a map.
             lidar['position'] = transform(offset if offset is not None else [0, 0, 0], p, q)
             sensors = {'lidar': lidar}
@@ -321,14 +339,19 @@ class RosSensors:
             if self.mount is not None:
                 angular = self.mount.body_from_imu @ angular
                 linear = linear - np.cross(angular, self.mount.imu_in_body)
+            if (offset is not None and self.config['ground_z'] is None and scan_pose[0] != self.last_delivered_scan
+                    and time.monotonic() - lidar_at <= self.config['max_data_age_s']):
+                self._retry_floor(lidar['pointcloud'], scan_pose[0], p, q, linear, angular)
+            ground_z = self.config['ground_z']
+            calibrated = offset is not None and ground_z is not None
             velocity = (linear[0], linear[1], angular[2])
             raw = {'position': p, 'orientation': q, 'sensors': sensors,
                    'body_linear_velocity': linear, 'body_angular_velocity': angular}
-            observation = normalize(raw, self.config['ground_z'] if calibrated else 0.)
+            observation = normalize(raw, ground_z if calibrated else 0.)
             self.last_delivered_scan = scan_pose[0]
         self.sequence += 1
         return Snapshot(observation, time.monotonic(), pose_at, lidar_at, None, velocity, self.sequence,
-                        geometry_calibrated=calibrated, planning_frame=self.config['map_frame'])
+                        geometry_calibrated=calibrated, planning_frame=self.config['map_frame'], source_ground_z=ground_z)
 
     def close(self):
         self.rclpy.shutdown()

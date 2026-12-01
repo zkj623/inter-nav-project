@@ -13,6 +13,8 @@ def wait_message(decision):
     if reason == 'all_push_faces_rejected':
         return '当前已知箱面的推前复核均未通过，导航等待。重新下达导航任务可重试这些面。'
     detail = {
+        'confirming_box_candidate': '发现疑似箱顶，正在停车确认箱位',
+        'waiting_for_blocking_box_scan': '登记箱体挡路，当前没有可执行的推面或向目标推进的观测点',
         'waiting_for_exploration_scan': '当前没有可达的观测点，正在等新扫描更新通道或箱位',
         'waiting_for_field_scan': '正在等场内有效雷达回波',
         'waiting_for_registered_box': '正在等点云确认登记箱位',
@@ -450,6 +452,11 @@ class NavigationController:
                     if 'kind' in event:
                         event['decision_kind'] = event.pop('kind')
                     self.session.event(kind, **event)
+                    if kind == 'box_observation_started':
+                        print('发现疑似箱顶，正在停车确认箱位。', flush=True)
+                    if kind == 'box_observation_finished':
+                        print('箱位已确认，继续规划。' if event['reason'] == 'confirmed'
+                              else '这个位置暂时看不全箱子，继续规划。', flush=True)
                     if kind == 'post_push_navigation_resumed':
                         print('推箱已停稳，导航正在用新点云检查通往原目标的路线。', flush=True)
                     if kind == 'post_push_buffer_recovery':
@@ -459,6 +466,8 @@ class NavigationController:
                         print(f"箱号 {event['box_id']} 推前复核未通过（{event['reason']}），"
                               f"排除推向 ({dx:.2f}, {dy:.2f}) 的箱面，重新选面。", flush=True)
                     if kind == 'decision':
+                        if event.get('reason') == 'inspect_blocking_box':
+                            print('箱子挡住了路线，当前推面不可执行，先去箱边补看。', flush=True)
                         if event.get('decision_kind') == 'push':
                             detail = (f"从地图上方推短端面，计划向下推 {event['push_distance_m']*100:.0f} cm。"
                                       if event.get('reason') == 'upper_short_end_approach' else '')

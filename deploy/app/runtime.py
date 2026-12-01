@@ -289,8 +289,10 @@ def run_live(args, config):
             else:
                 print('自主推箱已启用，接触前用当前扫描确认箱体。' if push_enabled else '本轮自主推箱已关闭。', flush=True)
         print(f"来源坐标系={'demo_odom' if args.demo else robot['map_frame']}；等待有效观测初始化 experiment；视频预览={args.camera}", flush=True)
-        if not args.demo and (robot['ground_z'] is None or robot['lidar_origin_offset_base_m'] is None):
-            print('地面/雷达原点未标定：本次可记录观测，导航地图暂不生成。', flush=True)
+        if not args.demo and robot['lidar_origin_offset_base_m'] is None:
+            print('雷达安装偏移未配置。请核对 robot.yaml 中的 lidar_origin_offset_base_m。', flush=True)
+        elif not args.demo and robot['ground_z'] is None:
+            print('等待点云确认地面高度。请保持机器人静止，确认后会自动开始建图。', flush=True)
         while not quitting:
             cycle_started = time.monotonic()
             now = time.monotonic()

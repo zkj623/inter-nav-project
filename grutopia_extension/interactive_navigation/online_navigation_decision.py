@@ -195,13 +195,16 @@ class OnlineGoalSelector:
                 continue
             yield cell
 
-    def frontier_choices(self, layers, grid, start, goal, boxes, viewpoints):
+    def frontier_choices(self, layers, grid, start, goal, boxes, viewpoints, *, max_goal_distance=None):
         p = layers.planner
         proposals = {}
         for cell, boundary in viewpoints:
             xy = np.asarray(grid.cell_to_world(cell))
+            remaining = np.linalg.norm(xy - goal)
+            if max_goal_distance is not None and remaining >= max_goal_distance:
+                continue
             gain = local_unknown(grid, xy, radius=.8) * p.resolution**2
-            score = np.linalg.norm(xy - start) + 1.25 * np.linalg.norm(xy - goal) - .8 * gain
+            score = np.linalg.norm(xy - start) + 1.25 * remaining - .8 * gain
             proposals[self.key(xy)] = (score, xy, gain, boundary)
 
         choices = []
@@ -221,7 +224,7 @@ class OnlineGoalSelector:
         if task_decision is not None:return task_decision,tuple(goal)
         return self.frontier_decision(layers, start, goal)
 
-    def frontier_decision(self, layers, start, goal):
+    def frontier_decision(self, layers, start, goal, *, max_goal_distance=None):
         """Pick a walking observation pose with every mapped box kept in place."""
         p = layers.planner
         with layers.global_planning() as boxes:
@@ -244,12 +247,12 @@ class OnlineGoalSelector:
                     sampled.extend(cells[::max(1, len(cells) // 16)])
                 available = self.available_frontier_cells(layers, grid, start, sampled)
                 viewpoints = ((cell, None) for cell in available)
-                choices = self.frontier_choices(layers, grid, start, goal, boxes, viewpoints)
+                choices = self.frontier_choices(layers, grid, start, goal, boxes, viewpoints, max_goal_distance=max_goal_distance)
                 if not choices:
                     perimeter = np.argwhere(reachable & binary_dilation(~reachable))
                     available = self.available_frontier_cells(layers, grid, start, perimeter)
                     viewpoints = _frontier_viewpoints(grid, reachable, available, layers.local_radius)
-                    choices = self.frontier_choices(layers, grid, start, goal, boxes, viewpoints)
+                    choices = self.frontier_choices(layers, grid, start, goal, boxes, viewpoints, max_goal_distance=max_goal_distance)
             if not choices:
                 return BoxDecision('wait','no_reachable_observed_frontier',explanation={
                     'kind':'wait','reason':'no_reachable_observed_frontier','start':list(map(float,start)),'goal':list(map(float,goal)),

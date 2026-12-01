@@ -1,4 +1,4 @@
-"""Diagnostic-only temporal box tracking. This provider never supplies motion geometry."""
+"""Multi-scan box observations for mapping and exploration stops."""
 from dataclasses import dataclass
 import math
 import time
@@ -6,7 +6,7 @@ import time
 import numpy as np
 
 from .registered_boxes import discovery_region, validate_tracking_config
-from .window_fitting import WindowFit, find_window_boxes, refit_window_box
+from .window_fitting import WindowFit, find_window_boxes, refit_window_box, suspected_lid, top_side_boxes
 from .window_stream import WINDOW, WindowScanBuffer
 
 INITIAL_POSITION_TOLERANCE = .04
@@ -41,6 +41,29 @@ class WindowTrack:
         if self.seed is not None and now-self.seed.support > self.stationary_window+WINDOW:
             self.clear()
 
+    def independent_lids(self, cloud, labels, frames, row, cfg, *, moving=False):
+        # While turning, compare earlier and later scans so a moving outline
+        # cannot appear at the same average pose in both groups. At rest,
+        # alternating scans cover different strips of the stationary lid.
+        fits = []
+        first = labels < len(frames)//2 if moving else labels % 2 == 0
+        for keep in (first, ~first):
+            group = labels[keep]
+            if not group.size:
+                return []
+            origin = frames[group[-1]][0].origin
+            found = top_side_boxes(cloud[keep], group, origin, row['dimensions_m'],
+                                   row['search_region'], cfg)
+            if len(found) != 1:
+                return []
+            fits.append(found[0])
+        latest = max(fits, key=lambda fit: fit.support_index)
+        references = fits if self.seed is None else [*fits, self.seed.fit]
+        if any(np.linalg.norm(latest.center-other.center) > INITIAL_POSITION_TOLERANCE
+               or latest.angle_to(other) > INITIAL_YAW_TOLERANCE for other in references):
+            return []
+        return [latest]
+
     def search(self, cloud, labels, recent_starts, frame, row, frames, normal_start, stationary, cfg):
         if self.last is not None:
             dt = max(0., frame.captured_at-self.last.support)
@@ -56,18 +79,30 @@ class WindowTrack:
                     return method, recent
             return 'local', refit_window_box(cloud, labels, frame.origin, row['dimensions_m'], cfg,
                                              self.last.fit, reach, turn, confirmed=True)
+        paired_lids = cfg.get('any_face_top') and cfg['min_confirmations'] == 2
         if not stationary:
+            # The scans are already registered in the experiment frame. Two
+            # independently measured rectangles can agree while the robot turns.
+            if paired_lids and self.anchor is None:
+                fits = self.independent_lids(cloud, labels, frames, row, cfg, moving=True)
+                if fits:
+                    return 'independent_lids', fits
             return 'wait_for_stationary_window', []
         if self.seed is not None:
             if self.votes >= cfg['min_confirmations']:
                 return 'local', refit_window_box(cloud, labels, frame.origin, row['dimensions_m'], cfg,
                                                  self.seed.fit, INITIAL_POSITION_TOLERANCE, INITIAL_YAW_TOLERANCE)
             if frames[normal_start][0].frame_id <= self.seed.end_id:
+                if paired_lids and self.seed.fit.surfaces.startswith('top'):
+                    fits = self.independent_lids(cloud, labels, frames, row, cfg)
+                    if fits:
+                        return 'independent_lids', fits
                 return 'await_distinct_window', []
             if frames[0][0].frame_id <= self.seed.end_id:
-                # The last second is independent of the first vote. Older
-                # stationary scans may overlap it and cannot vote twice.
-                start = labels.searchsorted(normal_start)
+                # Keep every scan after the first vote: a sparse lid can need
+                # more than one second to reveal both ends from a stopped pose.
+                independent = next(i for i, (f, _) in enumerate(frames) if f.frame_id > self.seed.end_id)
+                start = labels.searchsorted(independent)
                 cloud, labels = cloud[start:], labels[start:]
         if self.anchor is not None:
             # After an occlusion the same box can be outside its startup region.
@@ -98,6 +133,11 @@ class WindowTrack:
                 return 'missing', 'discontinuous_fit'
             self.last = match
             self.anchor = match.fit
+            return 'tracked', None
+        if method == 'independent_lids' and fresh:
+            self.last, self.seed = match, None
+            self.anchor = match.fit
+            self.serial += 1
             return 'tracked', None
         if not stationary or now-match.support > 2*WINDOW:
             self.clear()
@@ -190,11 +230,18 @@ class WindowBoxObserver:
         still = [np.linalg.norm(f.origin[:2]-frame.origin[:2]) <= INITIAL_POSITION_TOLERANCE
                  and abs((angle-yaw+math.pi) % (2*math.pi)-math.pi) <= INITIAL_YAW_TOLERANCE for f, angle in frames]
         stationary = all(still[normal_start:])
-        if not all(still):
-            frames = frames[normal_start:]
-            normal_start = 0
+        moving_discovery = (not stationary and self.config.get('any_face_top') and
+                            all(track.anchor is None for track in self.tracks.values()))
+        if not all(still) and not moving_discovery:
+            # After braking, keep the whole stationary suffix even while the
+            # history still includes a few scans from the previous viewpoint.
+            start = normal_start
+            if stationary:
+                start = 1 + max(i for i, at_pose in enumerate(still) if not at_pose)
+            frames = frames[start:]
+            normal_start -= start
         first = frames[0][0]
-        matches, methods = {}, {}
+        matches, methods, hints = {}, {}, {}
         rows = [dict(row, search_region=discovery_region(row, frame, self.world_boundary))
                 for row in self.config['boxes']]
         if window.ready:
@@ -218,6 +265,14 @@ class WindowBoxObserver:
                 track.expire(now)
                 methods[key], matches[key] = track.search(cloud, labels, recent_starts, frame, row, frames,
                                                          normal_start, stationary, self.config)
+                if self.config.get('any_face_top') and track.last is None:
+                    fits = matches[key]
+                    if len(fits) == 1:
+                        hints[key] = (fits[0].center, fits[0].support_index)
+                    elif not fits and track.seed is None:
+                        start = labels.searchsorted(normal_start)
+                        hints[key] = suspected_lid(cloud[start:], labels[start:], frame.origin, row['dimensions_m'],
+                                                   row['search_region'], self.config)
         finished = now + (time.monotonic()-begun if self.live else 0.)
         detections = []
         for row in rows:
@@ -258,6 +313,12 @@ class WindowBoxObserver:
             record = dict(object_id=key, valid=state=='tracked', tracking_state=state, invalid_reason=reason,
                           track_id=(f'{self.generation}:{key}:{track.serial}' if track.last is not None else None),
                           geometry_verified=False, push_allowed=False, candidate_count=len(candidates), search=method)
+            hint = hints.get(key)
+            if hint is not None and not record['valid'] and reason not in ('ambiguous', 'box_at_world_boundary'):
+                center, index = hint
+                seen = frames[index][0].captured_at
+                if seen <= finished < seen + WINDOW:
+                    record['observation_candidate'] = dict(xy=center.tolist(), captured_at=seen, expires_at=seen+WINDOW)
             if state == 'tracked':
                 record.update(center=[*map(float, match.fit.center), row['dimensions_m'][2]/2],
                               dimensions_m=row['dimensions_m'],

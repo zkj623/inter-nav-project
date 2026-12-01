@@ -6,7 +6,7 @@ import numpy as np
 from .navigation import NavigationEngine
 
 
-BOX_SCAN_WAITS = {'waiting_for_field_scan', 'waiting_for_exploration_scan', 'waiting_for_registered_box', 'waiting_for_motion_feedback', 'reselect_push_face', 'all_push_faces_rejected',
+BOX_SCAN_WAITS = {'waiting_for_blocking_box_scan', 'confirming_box_candidate', 'waiting_for_field_scan', 'waiting_for_exploration_scan', 'waiting_for_registered_box', 'waiting_for_motion_feedback', 'reselect_push_face', 'all_push_faces_rejected',
                   'no_reachable_upper_short_end', 'no_reachable_push_face', 'waiting_for_post_push_scan', 'waiting_for_post_push_exit', 'waiting_for_post_push_route'}
 
 
@@ -78,7 +78,8 @@ class Tasks:
         # Keep that goal/map, but do not arm a writer with nothing to execute.
         decision = self.engine.decision or {}
         kind = decision.get('kind')
-        self._prepared = kind != 'wait' and (kind != 'explore' or self.engine.tracker is not None)
+        self._prepared = kind != 'wait' and (
+            kind != 'explore' or self.engine.tracker is not None or self.engine.phase == 'inspect_blocking_box')
         if not (retain_box_wait and kind == 'wait' and decision.get('reason') in BOX_SCAN_WAITS):
             self.state = 'paused'
         return self._prepared

@@ -41,6 +41,7 @@ def sensor(calibrated=True):
     source.config = dict(load()['robot'], map_frame='odom', base_frame='base_link', lio_imu_frame='base_link')
     source.matched_scan = None
     source.last_delivered_scan = None
+    source.floor_samples = []
     source.mount = None
     source.registered_poses = deque(maxlen=8)
     source.registered_scans = deque(maxlen=8)
@@ -235,6 +236,33 @@ def test_mid360_floor_estimate_uses_world_height_and_rejects_a_single_wall():
     assert registered_floor_height(floor, [0., 0., 1.7]) == pytest.approx(1.25)
     wall = np.column_stack([np.ones(x.size), y.ravel(), x.ravel()+1.25])
     assert registered_floor_height(wall, [0., 0., 1.7]) is None
+
+
+def test_missing_startup_floor_recovers_on_later_scans_and_stays_fixed():
+    from deploy.robot.observation import ExperimentFrame
+
+    source = sensor()
+    source.config['ground_z'] = None
+    reference = ExperimentFrame(None)
+    tasks = Tasks(load()['navigation'])
+    x, y = np.meshgrid(np.arange(-2., 2., .12), np.arange(-2., 2., .12))
+    floor = np.column_stack((x.ravel(), y.ravel(), np.full(x.size, -.40)))
+    wall = np.column_stack((np.ones(x.size), y.ravel(), x.ravel()))
+    for i, points in enumerate([wall]*20 + [floor]*20 + [wall], 1):
+        stamp = i*100_000_000
+        now = time.monotonic()
+        pose = (stamp, now, np.array([0., 0., -.06]), [1., 0., 0., 0.])
+        source.matched_scan = (pose, (now, dict(pointcloud=points, physics_step=stamp)), np.zeros(3))
+        source.imu_samples.append((stamp, np.zeros(3), np.array([0., 0., 9.81])))
+        packet = source.latest()
+        if i == 21:  # Re-reading one scan adds no evidence.
+            for _ in range(20):
+                assert not source.latest().geometry_calibrated
+        packet = reference.apply(packet, packet.captured_at, .4)
+        tasks.observe_only(packet, packet.captured_at)
+        assert tasks.map_ready == (i >= 40)
+    assert reference.metadata['origin_source_m'][2] == pytest.approx(-.40)
+    assert packet.observation['position'][2] == pytest.approx(.34)
 
 
 def test_default_startup_measures_the_floor_from_registered_xyz(monkeypatch):

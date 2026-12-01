@@ -46,14 +46,68 @@ class ExplorationPushRoutes:
         self.unreached_unknown = self.unknown & ~np.isin(regions, accessible)
         self.without_box = {}
 
+    def floor_without(self, box):
+        if box.id not in self.without_box:
+            blocked = self.planner.blocked(self.boxes, omit=box.id)
+            self.without_box[box.id] = blocked, reachable_floor(blocked, self.planner.cell(self.start))
+        return self.without_box[box.id]
+
+    def blocking_boxes(self, eligible):
+        p = self.planner
+        goal = p.cell(self.goal)
+        if self.goal_observed and self.before[goal]:
+            return []
+        blockers = []
+        for box in self.boxes:
+            if box.id not in eligible:
+                continue
+            _, opened = self.floor_without(box)
+            if self.goal_observed:
+                if opened[goal]:
+                    blockers.append(box)
+                continue
+            # For an unseen goal, require newly accessible floor beyond the
+            # carton with a better view toward the goal than anywhere we can walk.
+            edge = opened & ~self.before & ~p.box_mask(box) & binary_dilation(self.unknown)
+            if edge.any() and self.before.any():
+                before = np.linalg.norm(np.argwhere(self.before)-goal, axis=1).min()
+                after = np.linalg.norm(np.argwhere(edge)-goal, axis=1).min()
+                if after + 1 < before:
+                    blockers.append(box)
+        return blockers
+
+    def box_viewpoint(self, blockers, tried, profile):
+        p = self.planner
+        best = None
+        for tracked in blockers:
+            box = p.oriented_box(tracked)
+            sight_blocked = ~p.free.copy()
+            for other in self.boxes:
+                if other.id != box.id:
+                    sight_blocked |= p.box_mask(other)
+            for i, normal in enumerate(p.push_directions(box)):
+                face = np.asarray(box.xy) + normal * box.dimensions[i//2]/2
+                for gap in (p.navigation_route_radius, 2*p.navigation_route_radius):
+                    xy = face + normal * (profile.nose_offset_m + gap)
+                    if any(np.linalg.norm(xy-prev) <= p.navigation_route_radius+.001 for prev in tried.get(box.id, ())):
+                        continue
+                    cell = p.cell(xy)
+                    if not p.valid_cell(cell) or not self.before[cell] or not AStarMapPlanner.segment_clear(
+                            cell, p.cell(face), sight_blocked):
+                        continue
+                    path = p.path(self.start, xy, self.boxes)
+                    if path:
+                        cost = p.length(self.start, path)
+                        if best is None or cost < best[0]:
+                            best = cost, box.id, xy, path
+                        break
+        return best
+
     def after_push(self, box, destination, direction, extent, profile):
         p = self.planner
         # A push must connect to the robot's existing component through this box.
         # A parking pose across a solid wall cannot establish reachability.
-        if box.id not in self.without_box:
-            blocked = p.blocked(self.boxes, omit=box.id)
-            self.without_box[box.id] = blocked, reachable_floor(blocked, p.cell(self.start))
-        unobstructed, connected = self.without_box[box.id]
+        unobstructed, connected = self.floor_without(box)
         contact = np.asarray(box.xy) - direction*(extent + profile.nose_offset_m)
         stopped = destination - direction*(extent + profile.nose_offset_m)
         first, last = p.cell(contact), p.cell(stopped)
@@ -91,7 +145,9 @@ class ExplorationPushRoutes:
                         yield (row, col), (r, c)
                         break
         self.layers.robot_yaw = math.atan2(direction[1], direction[0])
-        choices = self.selector.frontier_choices(self.layers, self.grid, stopped, self.goal, after, viewpoints())
+        goal_blocked_by_box = self.goal_observed and not self.before[goal_cell] and connected[goal_cell]
+        choices = self.selector.frontier_choices(self.layers, self.grid, stopped, self.goal, after, viewpoints(),
+            max_goal_distance=np.linalg.norm(np.subtract(self.start, self.goal)) if goal_blocked_by_box else None)
         if choices:
             cost, xy, _, path, edge = min(choices, key=lambda choice: choice[0])
             return PushContinuation(p.length(stopped, path), cost, tuple(xy), self.grid.cell_to_world(edge))

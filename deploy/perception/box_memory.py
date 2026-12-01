@@ -97,6 +97,7 @@ class BoxGuidancePose:
 class BoxMapMemory:
     def __init__(self):
         self._locations = {}
+        self._candidates = {}
         self._push_search = {}
         self._lock = Lock()
 
@@ -104,10 +105,15 @@ class BoxMapMemory:
         with self._lock:
             return {k: v for k, v in self._locations.items() if v.captured_at <= now}
 
+    def observation_candidates(self, now):
+        with self._lock:
+            return {key: xy for key, (stamp, expiry, xy) in self._candidates.items() if stamp <= now < expiry}
+
     def reset_after_push(self, object_id, start, end, now, timeout):
         with self._lock:
             # The old orientation helps fit new returns but is no longer a mapped location.
             hint = self._locations.pop(object_id, None)
+            self._candidates.pop(object_id, None)
             self._push_search[object_id] = PushSearchSegment(tuple(start), tuple(end), now, now + timeout, hint)
 
     def reset_times(self):
@@ -129,6 +135,17 @@ class BoxMapMemory:
             return
         for row in delivery.get('detections', ()):
             key, stamp = row.get('object_id'), row.get('captured_at')
+            if window and key and not row.get('valid') and row.get('observation_candidate'):
+                hint = row['observation_candidate']
+                seen, expiry, xy = hint['captured_at'], hint['expires_at'], hint['xy']
+                if seen <= now < expiry and len(xy) == 2 and all(map(math.isfinite, xy)):
+                    with self._lock:
+                        reset = self._push_search.get(key)
+                        previous = self._candidates.get(key)
+                        if (key not in self._locations and (previous is None or seen > previous[0])
+                                and (reset is None or delivery.get('window_start_at', -math.inf) > reset.valid_after)):
+                            self._candidates[key] = seen, expiry, tuple(xy)
+                continue
             if (not key or not row.get('valid') or stamp is None
                     or not stamp <= now < row.get('expires_at', -math.inf)):
                 continue
@@ -164,3 +181,4 @@ class BoxMapMemory:
                 old = self._locations.get(key)
                 if old is None or stamp > old.captured_at or (stamp == old.captured_at and not window):
                     self._locations[key] = BoxLocation(stamp, tuple(center), yaw, box, display, window)
+                    self._candidates.pop(key, None)
