@@ -539,7 +539,7 @@ def test_stopped_short_of_side_stage_checks_turn_and_centering_before_replanning
         if engine.phase == 'box_turn' or routes:
             break
     accepted = [r for r in engine.events if r['event'] == 'box_turn_from_nearby_stage']
-    if blocked in ('turn', 'sidestep'):
+    if blocked == 'turn':
         assert not accepted and routes and engine.phase == 'box_approach'
     else:
         assert not routes and engine.phase == 'box_turn'
@@ -949,7 +949,7 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
             # Sparse scans can require trying several frontiers. The field
             # task's own deadline bounds this run, including the initial push.
             nav_steps = 400
-            if face_mode == 'auto_frontier_sparse':
+            if frontier:
                 nav_steps = int((nav['task_timeout_s'] - nav_start) / step_seconds)
             for step in range(nav_steps):
                 t = nav_start + step*step_seconds
@@ -1015,8 +1015,9 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
         if engage_frame is not None:
             assert engage_frame[1] - 1e-9 <= sent['worker_at'] < engage_frame[1] + .099610656
             planned = next(p for t, p in packets if t == engage_frame[1])
-            assert planned['velocity'][0] == pytest.approx(.35)
-            assert sent['velocity'][0] == pytest.approx(config['runtime']['control']['field_push_launch_speeds'][pinned.box_id])
+            assert planned['velocity'][0] == pytest.approx(engine.trial_report['timed_push']['approach_speed_mps'])
+            assert sent['velocity'][0] == pytest.approx(min(planned['velocity'][0],
+                config['runtime']['control']['field_push_launch_speeds'][pinned.box_id]))
         engine.push_speed_sent(sent['object_id'])
         assert engine.stroke_dispatched
         assert sent['object_id'] == pinned.box_id and sent['worker_at'] > confirmed['time_s']
@@ -1024,7 +1025,7 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
         assert any(t == sent['worker_at'] and np.array_equal(v, sent['velocity']) for t, v in moves)
         peak_forward = max(v[0] for t, v in moves if sent['worker_at'] <= t < stop_at)
         if timed:
-            assert peak_forward == pytest.approx(field['timed_push_speed_mps'])
+            assert peak_forward == pytest.approx(engine.trial_report['timed_push']['speed_mps'])
         else:
             assert .10 <= peak_forward <= field['contact_profile']['push_max_mps']+1e-8
         if from_memory:
@@ -1032,11 +1033,15 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
             if not timed:
                 assert saw_face_on_way
             if lid_only:
-                assert centered_from_lid and not turned
-                assert peak_sidestep >= .29
-                feet = [r['sidestep_feedback'] for r in reports if 'sidestep_feedback' in r]
-                assert max(abs(row['sdk_velocity'][1]) for row in feet) >= .29
-                assert all(row['foot_force'] == [22, 0, 0, 21] and len(row['foot_z_body_m']) == 4 for row in feet)
+                assert not turned
+                if auto:
+                    # The offset stance already hits the wide face.
+                    assert not centered_from_lid
+                else:
+                    assert centered_from_lid and peak_sidestep >= .29
+                    feet = [r['sidestep_feedback'] for r in reports if 'sidestep_feedback' in r]
+                    assert max(abs(row['sdk_velocity'][1]) for row in feet) >= .29
+                    assert all(row['foot_force'] == [22, 0, 0, 21] and len(row['foot_z_body_m']) == 4 for row in feet)
                 assert confirmed['scan_at'] > aligned['time_s']
                 assert np.rad2deg(abs(aligned['heading_error_rad'])) == pytest.approx(initial_error_deg, abs=.25)
                 assert engage_frame[3].top_returns(engage_frame[3].entries[pinned.box_id]['track']['scan_id'], engage_frame[1])

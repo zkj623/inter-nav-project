@@ -26,8 +26,9 @@ from deploy.interaction.profile import ContactProfile
 from deploy.interaction.motion import SdkSidestep, SdkHeadingTrim, SdkNavigationMotion
 from deploy.interaction.skill_backend import create_push_skill
 from deploy.interaction.first_push import (RegisteredFacePlanner, TimedFacePush, NEARBY_TURN_RADIUS_M, SHORT_END_YAW_TOLERANCE,
-                                          SHORT_END_SETTLED_YAW_TOLERANCE, SHORT_END_PUSH_DISTANCE_M, SIDE_STAGE_ARRIVAL_M,
-                                          TRIAL_YAW_TOLERANCE, box_stroke_mask, face_turn_profile, trial_push_speed, trial_sweep_clear)
+                                          SHORT_END_SETTLED_YAW_TOLERANCE, SHORT_END_MAX_STANDOFF_M, SHORT_END_PUSH_DISTANCE_M, SIDE_STAGE_ARRIVAL_M,
+                                          TRIAL_YAW_TOLERANCE, box_stroke_mask, box_stroke_clear, face_dimensions, face_intersection,
+                                          face_turn_profile, timed_stroke_options, timed_stroke_speed, trial_push_speed)
 from deploy.robot.observation import navigation_lidar
 from deploy.robot.world_boundary import WorldBoundary
 from deploy.robot.pivot import MeasuredPivotShift, measured_pivot_clear
@@ -177,7 +178,7 @@ class DeploymentNavigationMap(OnlineNavigationMap):
         for box in measured.values():
             if box.local_dimensions is None or box.orientation is None or box.center_z is None:
                 continue
-            owned, mixed = self.surface_checker.surface_cells(points, box, confirmed_lid=box.id in self.top_returns)
+            owned, mixed = self.surface_checker.surface_cells(points, box, measured_lid=self.top_returns.get(box.id))
             owned &= ~self.evidence.static_occupied
             if owned.any():
                 self.planner.measured_box_cells[box.id] = (self.planning_box(box).xy, owned)
@@ -435,7 +436,16 @@ class NavigationEngine:
         """These phases track surveyed floor with odometry, including the approach to a box."""
         return (self.layers.has_mapped_floor and not self.execution.active and not self.execution.awaiting_stop
                 and self.phase in ('decide', 'navigate', 'observe_box_candidate', 'inspect_blocking_box', 'replan_frontier', 'cross_passage',
-                                   'box_approach', 'box_stage_brake', 'box_stage_translate', 'box_turn'))
+                                   'box_approach', 'box_turn'))
+
+    @property
+    def preparing_box_push(self):
+        return (self.timed_face_push and not self.execution.active and not self.execution.awaiting_stop
+                and self.phase in ('box_approach', 'box_stage_brake', 'box_stage_translate', 'box_turn', 'box_confirm', 'skill'))
+
+    @property
+    def pose_paced_control(self):
+        return self.mapped_route_control or self.preparing_box_push
 
     @property
     def path(self):
@@ -1275,7 +1285,20 @@ class NavigationEngine:
             self.sub_retry_at = self.now + self.layers.global_period
         return self._output(action['move_by_speed']), False, None
 
+    def _stage_faces_box(self):
+        plan = self.box_approach
+        box = self.layers.detected_boxes[plan.box_id]
+        forward = np.array([math.cos(self.heading), math.sin(self.heading)])
+        if forward @ plan.direction < math.cos(SHORT_END_SETTLED_YAW_TOLERANCE):
+            return False
+        nose = self.position[:2] + self.contact_profile.nose_offset_m * forward
+        gap, landing = face_intersection(box, np.asarray(plan.direction), nose, forward)
+        return .20 <= gap <= SHORT_END_MAX_STANDOFF_M and abs(landing) <= face_dimensions(box, plan.direction)[1]/2
+
     def _walk_fixed_stage(self, stage, heading):
+        if self.phase == 'box_stage_translate' and self._stage_faces_box():
+            self.phase = 'box_stage_brake'
+            stage.stop.reset()
         if self.phase == 'box_stage_brake':
             command = self._brake()
             if command is not None and stage.stopped(command, self.position, self.linear, self.angular, self.tilt, self.now):
@@ -1284,8 +1307,8 @@ class NavigationEngine:
                 self._use_contact_motion(face_turn_profile(self.contact_profile, self.config['max_yaw_speed']))
                 boxes = self.layers.current_boxes
                 end = self.heading + angle_error(heading, self.heading)
-                if not self._at_rejected_stage() and self.planner.nearby_side_stage_clear(
-                        self.position, self.heading, self.box_approach, boxes, self.contact_profile):
+                if not self._at_rejected_stage() and (self._stage_faces_box() or self.planner.nearby_side_stage_clear(
+                        self.position, self.heading, self.box_approach, boxes, self.contact_profile)):
                     self.stage_sidestep = None
                     self.events.append(dict(event='box_turn_from_nearby_stage', time_s=self.now,
                                             box_id=self.box_approach.box_id, position_xy=self.position[:2].tolist(),
@@ -1310,6 +1333,10 @@ class NavigationEngine:
         command, arrived, detail = stage.move(self.position, self.heading, self.planner, self.layers.current_boxes,
             self.limiter, self.now, self.linear, self.angular, self.tilt)
         self.layers.decision.update(stage_tracking=detail)
+        if (detail['limited_by_sweep'] and not detail['braking']
+                and detail['measured_closing_mps'] < self.contact_profile.min_translation_mps
+                and np.linalg.norm(command[:2]) < self.contact_profile.min_translation_mps):
+            return self._stop_to_change_stage('sidestep_blocked')
         if detail['stalled'] and not arrived:
             return self._stop_to_change_stage('no_progress')
         if arrived:
@@ -1458,10 +1485,12 @@ class NavigationEngine:
             if self.box_turn.failed:
                 return self._finish(False, 'push_aside:'+self.box_turn.failed)
             if aligned:
+                if stage is not None and self._stage_faces_box():
+                    self.stage_sidestep = stage = None
                 if stage is not None:
                     if not body_translation_recovery_clear(self.planner, self.layers.current_boxes, self.position,
                                                            self.heading, stage.target):
-                        return self._finish(False, 'push_aside:fixed_stage_corridor_blocked')
+                        return self._stop_to_change_stage('sidestep_blocked')
                     stage.progress_at = None
                     self.phase = 'box_stage_translate'
                     # The SDK writer and approach slew limiter both use the navigation
@@ -1604,6 +1633,47 @@ class NavigationEngine:
         self.phase, self.next_decision = 'decide', self.now
         return self._output(np.zeros(3))
 
+    def _fit_stroke_at_face(self, context, forward, gap, planned, speed):
+        planner, profile = self.planner, self.contact_profile
+        free = planner.free & planner.box_free
+        walking = self.layers.predicted_route_planner()
+        obstacles = self.contact_collision.obstacles_beside_target(context.box)
+        walking.free &= planner.free & ~obstacles
+        for box in context.boxes:
+            if box.id != context.box.id:
+                mask = walking.box_mask(box)
+                if mask is None:
+                    return None
+                walking.free &= ~mask
+        # Check a continuous straight footprint at the measured lateral offset.
+        # A cell intersecting the flank can have its center just outside it.
+        padding = planner.resolution * (abs(forward[0]) + abs(forward[1])) / 2
+        # Both swept volumes grow monotonically along this straight ray.
+        # Reuse a failed upper bound while trying shorter/slower strokes.
+        blocked_at = math.inf
+
+        def clear(sweep):
+            nonlocal blocked_at
+            if sweep >= blocked_at:
+                return False
+            front = profile.foot_x_max_m + gap + sweep
+            center = self.position[:2] + forward * ((profile.foot_x_min_m + front) / 2)
+            body = BoxState('__robot__', tuple(center), (front-profile.foot_x_min_m, 2*profile.foot_half_width_m, 0.),
+                            yaw=math.degrees(self.heading))
+            footprint = walking.box_mask(body, xy=center, padding=padding)
+            if (footprint is not None and walking.free[footprint].all()
+                    and box_stroke_clear(planner, context.box, forward, context.boxes, free, profile, sweep, obstacles=obstacles)):
+                return True
+            blocked_at = sweep
+            return False
+
+        for distance in (planned, *reversed(timed_stroke_options(planned, planner.resolution))):
+            limit = speed if distance >= SHORT_END_PUSH_DISTANCE_M else min(speed, profile.push_max_mps)
+            chosen = timed_stroke_speed(distance, limit, profile, clear)
+            if chosen is not None:
+                return distance, chosen
+        return None
+
     def _start_timed_push(self, context, scan_max_age):
         skill = self.skill
         forward = np.array([math.cos(self.heading), math.sin(self.heading)])
@@ -1613,16 +1683,18 @@ class NavigationEngine:
         profile = self.contact_profile
         speed = min(self.interaction.get('timed_push_speed_mps') or skill.config.push_max_speed,
                     self.config['max_forward_speed'])
-        if self.auto_face and skill.plan.push_distance < SHORT_END_PUSH_DISTANCE_M:
-            speed = min(speed, skill.plan.timed_speed_mps)
-            if not trial_sweep_clear(self.planner, context.box, forward, context.boxes,
-                                     self.planner.free & self.planner.box_free, profile,
-                                     skill.plan.push_distance, speed=speed):
-                return self._reject_push_face('short_push_stopping_space_blocked')
-        push = TimedFacePush(context.box, self.position[:2].copy(), gap, skill.plan.push_distance,
+        distance = skill.plan.push_distance
+        if self.auto_face:
+            speed = min(speed, getattr(skill.plan, 'timed_speed_mps', None) or speed)
+            fit = self._fit_stroke_at_face(context, forward, gap, distance, speed)
+            if fit is None:
+                if self.world_boundary is not None and not self.world_boundary.contains_motion(
+                        self.position[:2], self.heading, (1., 0., 0.), gap + distance, self.body_corners):
+                    return self._reject_push_face('robot_push_outside_world_boundary')
+                return self._reject_push_face('no_clear_straight_push')
+            distance, speed = fit
+        push = TimedFacePush(context.box, self.position[:2].copy(), gap, distance,
                              speed, self.now, scan_max_age, forward)
-        # Automatic selection checked the box sweep before approach. Once the
-        # measured face is aligned, use the same timed handoff as the fixed face.
         if push.duration > profile.max_contact_seconds:
             return self._reject_push_face('timed_push_duration_exceeds_limit')
         if self.auto_face and self.world_boundary is not None:
@@ -1641,6 +1713,7 @@ class NavigationEngine:
         self.execution.deadline = min(self.execution.deadline, self.now + budget)
         self.phase = 'timed_push'
         self.events.append(dict(event='timed_push_planned', time_s=self.now, box_id=context.box.id,
+                                route_push_m=skill.plan.push_distance,
                                 **skill.report()['timed_push']))
         return self._timed_push_step()
 

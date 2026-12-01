@@ -64,7 +64,12 @@ class Tasks:
         """
         if self.state != 'active':
             raise ValueError('No navigation task to prepare')
-        self.update(snapshot, now)
+        if (self.engine.preparing_box_push and self.engine.skill is not None
+                and self.engine.skill.state in ('settle_contact', 'recheck_lid')):
+            # Only an armed control tick may hand the stopped face to the writer.
+            self.observe_only(snapshot, now)
+        else:
+            self.update(snapshot, now)
         if self.state != 'active':
             return False
         with self._measure('local_preparation_s'):

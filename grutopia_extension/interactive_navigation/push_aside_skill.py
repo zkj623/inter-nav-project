@@ -199,9 +199,7 @@ class PushAsideSkill:
         # The turn controller executes the shortest yaw change. Near +/-pi,
         # raw endpoints would test almost a full revolution instead.
         end_heading=ctx.heading+wrap(self.push_heading-ctx.heading)
-        if not body_rotation_clear(ctx.planner,ctx.boxes,ctx.position,ctx.heading,end_heading,margin=.025):return False
-        if not body_translation_recovery_clear(ctx.planner,ctx.boxes,ctx.position,self.push_heading,longitudinal):return False
-        if not body_translation_recovery_clear(ctx.planner,ctx.boxes,longitudinal,self.push_heading,anchor):return False
+        if not self._alignment_path_clear(ctx,end_heading,longitudinal,anchor):return False
         self.stage=np.asarray(ctx.position[:2]).copy();self.anchor=anchor
         passage=ctx.planner.active_passages.get(ctx.box.id,ctx.planner.passages.get(ctx.box.id))
         self.axis=np.asarray(passage['axis'] if passage else self.tangent,float)
@@ -209,6 +207,11 @@ class PushAsideSkill:
         self.axis/=np.linalg.norm(self.axis)
         self.yaw_servo=self.backend.yaw_servo(min(self.config.alignment_yaw_tolerance,self.config.yaw_tolerance))
         return True
+
+    def _alignment_path_clear(self,ctx,end_heading,longitudinal,anchor):
+        return (body_rotation_clear(ctx.planner,ctx.boxes,ctx.position,ctx.heading,end_heading,margin=.025)
+                and body_translation_recovery_clear(ctx.planner,ctx.boxes,ctx.position,self.push_heading,longitudinal)
+                and body_translation_recovery_clear(ctx.planner,ctx.boxes,longitudinal,self.push_heading,anchor))
 
     @staticmethod
     def _before_contact_planning(ctx,reason):

@@ -97,10 +97,14 @@ def test_aligned_field_push_times_the_stroke_from_odometric_face_arrival(stop, f
     ctx = SimpleNamespace(box=box, boxes=[box], position=engine.position, heading=engine.heading,
                           orientation=(np.sqrt(.5), 0., 0., -np.sqrt(.5)))
     engine.observation = {'lidar_captured_at': engine.now}
-    engine.planner.free[:] = engine.planner.box_free[:] = False
-    engine.layers.local_dynamic[:] = True
-    engine.contact_collision.evidence.static_occupied[:] = True
-    engine.contact_collision.points = np.array([[1.30, -.24, .17]])
+    if face_mode == 'auto':
+        engine._include_map_bounds((-2., -4.), (4., 2.))
+        engine.layers.observed[:] = engine.layers.global_observed[:] = True
+        engine.layers._bind_local()
+    else:
+        engine.planner.free[:] = engine.planner.box_free[:] = False
+        engine.contact_collision.evidence.static_occupied[:] = True
+        engine.contact_collision.points = np.array([[1.30, -.24, .17]])
     np.testing.assert_allclose(engine._start_timed_push(ctx, .38), [.35, 0., 0.])
     push = engine.skill.timed_push
     assert push.stroke_seconds == pytest.approx((.40/.35) * 4/3)
@@ -442,6 +446,8 @@ def test_auto_push_preflight_applies_field_line_to_robot_at_end_of_stroke(depth,
 
     cfg = load(SURVEYED_ROOM, interaction_path=ROOT/'configs/interaction.yaml')
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
+    engine.layers.observed[engine.layers.interior] = True
+    engine.layers._bind_local()
     dims = (1.1-depth, depth, .30)
     box = BoxState('box-1', (1.5, engine.world_boundary.y[0]+center_clearance), dims,
                    local_dimensions=dims, orientation=(1., 0., 0., 0.), center_z=.15)
@@ -461,6 +467,46 @@ def test_auto_push_preflight_applies_field_line_to_robot_at_end_of_stroke(depth,
     else:
         np.testing.assert_array_equal(velocity, np.zeros(3))
         assert not engine.execution.active and engine.events[-1]['reason'] == 'robot_push_outside_world_boundary'
+
+
+@pytest.mark.parametrize('side_wall', [False, True])
+def test_new_wall_at_launch_shortens_stroke_or_blocks_robot_flank(side_wall):
+    from deploy.app.config import load
+    from deploy.interaction.first_push import SHORT_END_PUSH_DISTANCE_M
+    from deploy.interaction.skill_backend import create_push_skill
+    from deploy.tests.test_sdk_contact_profile import permission
+
+    cfg = load()
+    engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
+    engine._include_map_bounds((-2., -2.), (4., 2.))
+    engine.layers.observed[:] = engine.layers.global_observed[:] = True
+    engine.layers._bind_local()
+    dims = (.80, .30, .30)
+    box = BoxState('box-1', (1.1, 0.), dims, local_dimensions=dims, orientation=(1., 0., 0., 0.), center_z=.15)
+    plan = SimpleNamespace(box_id=box.id, direction=(1., 0.), push_distance=SHORT_END_PUSH_DISTANCE_M)
+    engine.skill = create_push_skill(permission(object_id=box.id), plan, (0., 0.), (4., 0.),
+                                     engine.contact_profile, timed_face_push=True)
+    engine.skill.contact_started = engine.now = 10.
+    engine.position = np.array([0., .0965, .3696])
+    engine.heading = engine.tilt = 0.
+    engine.linear = engine.angular = np.zeros(3)
+    engine.layers.decision = {}
+    engine.observation = {'lidar_captured_at': engine.now}
+    ctx = SimpleNamespace(box=box, boxes=[box], position=engine.position, heading=0., orientation=box.orientation)
+    wall = [.56, .30, .20] if side_wall else [1.96, .02, .20]
+    checker = engine.contact_collision
+    checker.points = np.array([[1.18, .04, .345], wall])
+    checker.top_returns = {box.id: checker.points[:1]}
+    velocity = engine._start_timed_push(ctx, .38)
+    if side_wall:
+        assert not engine.execution.active and not any(velocity)
+        assert engine.events[-1]['reason'] == 'no_clear_straight_push'
+    else:
+        push = engine.skill.timed_push
+        assert engine.execution.active and 0. < velocity[0] <= engine.contact_profile.push_max_mps
+        assert .10 <= push.distance < plan.push_distance
+        assert push.distance + engine.contact_profile.stopping_distance(
+            push.speed, pushing=True, command_speed=push.speed) < wall[0] - (box.xy[0] + dims[0]/2)
 
 
 def test_retreat_uses_translation_stopping_response(monkeypatch):

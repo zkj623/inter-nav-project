@@ -32,7 +32,6 @@ NEARBY_TURN_RADIUS_M = .16
 MAX_SIDE_STAGE_OFFSET_M = .32
 SHORT_END_MAX_STANDOFF_M = .75
 SHORT_END_CENTER_BAND_M = .05
-SHORT_END_LANDING_OFFSET_M = .08
 
 
 @dataclass(frozen=True)
@@ -48,6 +47,43 @@ def face_dimensions(box, direction):
     axes = rotation(box.orientation)[:2, :2]
     axis = int(np.argmax(abs(direction @ axes)))
     return box.local_dimensions[axis], box.local_dimensions[1-axis]
+
+
+def face_intersection(box, direction, nose, forward):
+    """Distance along the nose ray and its signed offset on the selected face."""
+    axes = rotation(box.orientation)[:2, :2]
+    alignment = direction @ axes
+    axis = int(np.argmax(abs(alignment)))
+    normal = axes[:, axis] * np.sign(alignment[axis])
+    delta = np.asarray(box.xy) - nose
+    toward = forward @ normal
+    if toward <= 0.:
+        return math.inf, math.inf
+    gap = (delta @ normal - box.local_dimensions[axis]/2) / toward
+    return float(gap), float((max(0., gap)*forward - delta) @ [-normal[1], normal[0]])
+
+
+def lower_head_reaches_face(ctx, direction, forward):
+    """Intersect the Go2 model's Head_lower sphere with the physical box face."""
+    box = ctx.box
+    axes = rotation(box.orientation)
+    half = np.asarray(box.local_dimensions, float) / 2
+    alignment = direction @ axes[:2, :2]
+    axis = int(np.argmax(abs(alignment)))
+    ray = np.array([*forward, 0.]) @ axes
+    sign = np.sign(alignment[axis])
+    if sign * ray[axis] < math.cos(TRIAL_YAW_TOLERANCE) or half[2] <= .015:
+        return False
+    # Head_lower is a 47 mm sphere fixed to base at (0.293, 0, -0.060).
+    center = ctx.position + rotation(ctx.orientation) @ [.293, 0., -.060]
+    local = (center - np.array([*box.xy, box.center_z])) @ axes
+    travel = (-sign * half[axis] - local[axis]) / ray[axis]
+    impact = local + travel * ray
+    # Require a contact point at least 15 mm below the lid and above the floor.
+    # At a high stance the curved front meets this point behind the very tip.
+    side = max(0., abs(impact[1-axis]) - half[1-axis])
+    height = max(0., abs(impact[2]) - (half[2] - .015))
+    return travel >= 0. and math.hypot(side, height) < .047
 
 
 @dataclass
@@ -114,10 +150,12 @@ def box_stroke_mask(planner, tracked, direction, distance, padding):
     return planner.box_mask(swept, xy=np.asarray(box.xy) + direction * distance/2, padding=padding)
 
 
-def box_stroke_clear(planner, tracked, direction, boxes, free, profile, distance):
+def box_stroke_clear(planner, tracked, direction, boxes, free, profile, distance, *, obstacles=None):
     """Check the padded box footprint along the given displacement."""
     mask = box_stroke_mask(planner, tracked, direction, distance, profile.stop_margin_m)
     if mask is None or not box_sweep_space(planner, free)[mask].all():
+        return False
+    if obstacles is not None and obstacles[mask].any():
         return False
     mixed = getattr(planner, 'mixed_box_cells', {}).get(tracked.id)
     if mixed is not None and (mask & mixed).any():
@@ -139,6 +177,23 @@ def trial_push_speed(planner, box, direction, boxes, free, profile, push_distanc
     """Select a contact speed whose full push and braking reserve fit the observed map."""
     for speed in trial_speeds(profile):
         if trial_sweep_clear(planner, box, direction, boxes, free, profile, push_distance, speed=speed):
+            return speed
+    return None
+
+
+def timed_stroke_options(maximum, resolution):
+    # The route planner prefers the least displacement after trying the
+    # nominal stroke. The controller can traverse this same set in reverse.
+    step = resolution / 2
+    return [float(d) for d in np.arange(TRIAL_DISTANCE_M, maximum - 1e-6, step)]
+
+
+def timed_stroke_speed(distance, maximum_speed, profile, sweep_clear):
+    # A slower push needs less space beyond its endpoint to stop.
+    for speed in dict.fromkeys((maximum_speed, min(maximum_speed, profile.push_max_mps),
+                                min(maximum_speed, profile.push_start_mps))):
+        reserve = profile.stopping_distance(speed, pushing=True, command_speed=speed)
+        if sweep_clear(distance + reserve):
             return speed
     return None
 
@@ -175,10 +230,10 @@ class RegisteredFacePlanner(SidePushPlanner):
         return (u, -u, v, -v)
 
     @staticmethod
-    def _centering_path_clear(planner, boxes, stage, heading, tangent, lateral, face_width, profile):
-        # Stop at the first usable part of the face. On the 30 cm short end
-        # this leaves 5 cm between the head edge and the box edge at zero yaw.
-        band = np.clip(face_width / 2 - profile.head_half_width_m - .05, 0., SHORT_END_CENTER_BAND_M)
+    def _centering_path_clear(planner, boxes, stage, heading, tangent, lateral, face_width):
+        if abs(lateral) <= face_width / 2:
+            return True
+        band = max(0., face_width / 2 - PushAsideConfig.alignment_tolerance)
         travel = lateral - np.clip(lateral, -band, band)
         return body_translation_recovery_clear(planner, boxes, stage, heading, stage + travel*tangent)
 
@@ -195,7 +250,8 @@ class RegisteredFacePlanner(SidePushPlanner):
         axes = rotation(box.orientation)[:2, :2]
         half_extent = abs(direction @ axes) @ np.asarray(box.local_dimensions[:2]) / 2
         nose_gap = delta @ direction - half_extent - profile.nose_offset_m
-        if abs(lateral) > MAX_SIDE_STAGE_OFFSET_M or not .20 <= nose_gap <= SHORT_END_MAX_STANDOFF_M:
+        width = face_dimensions(box, direction)[1]
+        if abs(lateral) > max(width / 2, MAX_SIDE_STAGE_OFFSET_M) or not .20 <= nose_gap <= SHORT_END_MAX_STANDOFF_M:
             return False
         check = copy(self)
         SdkNavigationMotion(profile).bind(check)
@@ -203,7 +259,7 @@ class RegisteredFacePlanner(SidePushPlanner):
         end = heading + (target_yaw - heading + math.pi) % (2 * math.pi) - math.pi
         return (body_rotation_clear(check, boxes, xy, heading, end)
                 and self._centering_path_clear(check, boxes, xy, end, tangent, lateral,
-                                               face_dimensions(box, direction)[1], profile))
+                                               width))
 
     def turn_standoff(self, position, heading, plan, boxes, backoff, arrival_tolerance, yaw_tolerance=TRIAL_YAW_TOLERANCE):
         """Return the current or a farther standing offset on the same face normal."""
@@ -223,15 +279,14 @@ class RegisteredFacePlanner(SidePushPlanner):
         # Prefer the field stroke when it achieves the same objective. A
         # shorter stroke can leave a known goal accessible where parking the
         # carton farther away would obstruct it again.
-        step = max(self.resolution, TRIAL_DISTANCE_M)
         frontier_option = None
-        for stroke in (SHORT_END_PUSH_DISTANCE_M, *np.arange(step, SHORT_END_PUSH_DISTANCE_M, step)):
-            speed = field_speed
-            sweep = float(stroke)
-            if stroke < SHORT_END_PUSH_DISTANCE_M:
-                speed = min(speed, profile.push_max_mps)
-                sweep += profile.stopping_distance(speed, pushing=True, command_speed=speed)
-            if not box_stroke_clear(self, box, direction, boxes, free, profile, sweep):
+        def clear(sweep):
+            return box_stroke_clear(self, box, direction, boxes, free, profile, sweep)
+
+        for stroke in (SHORT_END_PUSH_DISTANCE_M, *timed_stroke_options(SHORT_END_PUSH_DISTANCE_M, self.resolution)):
+            limit = field_speed if stroke == SHORT_END_PUSH_DISTANCE_M else min(field_speed, profile.push_max_mps)
+            speed = timed_stroke_speed(stroke, limit, profile, clear)
+            if speed is None:
                 continue
             destination = np.asarray(box.xy) + direction*stroke
             continuation = routes.after_push(box, destination, direction, extent, profile)
@@ -377,7 +432,7 @@ class RegisteredFacePlanner(SidePushPlanner):
             end = yaw + (target_yaw - yaw + math.pi) % (2*math.pi) - math.pi
             if body_rotation_clear(check, boxes, stage, yaw, end) and (
                     not offset or self._centering_path_clear(check, boxes, stage, target_yaw, tangent,
-                                                            -offset, face_width, profile)):
+                                                            -offset, face_width)):
                 return stage, path
         # A scan from nearer the box can reveal the turn. Recheck the full
         # rotation at the actual stopped pose before issuing any yaw command.
@@ -433,9 +488,21 @@ class FirstPushSkill(PushAsideSkill):
         limit = self.config.heading_drift_tolerance if self.backend.timed_face_push else self.config.yaw_tolerance
         if abs(yaw_error) > limit or not math.isfinite(gap):
             return super()._lateral_alignment_error(ctx)
-        # With an accepted residual yaw, center the nose and its projected
-        # landing point together. Both must fit the selected end face.
+        if self.backend.timed_face_push:
+            _, landing = self._nose_ray(ctx, forward)
+            half_width = face_dimensions(ctx.box, self.direction)[1] / 2
+            # During a necessary sidestep, leave room for yaw drift along the
+            # stroke if the carton slides along its normal.
+            drift = self.plan.push_distance * float(forward @ self.tangent)
+            band = max(0., half_width - 2*self.config.alignment_tolerance)
+            target = np.clip(landing, min(0., -band - min(0., drift)), max(0., band - max(0., drift)))
+            return float(target - landing)
         return lateral - .5 * max(0., gap) * float(forward @ self.tangent)
+
+    def _alignment_path_clear(self, ctx, end_heading, longitudinal, anchor):
+        if self.backend.timed_face_push and self._contact_ready(ctx):
+            return True
+        return super()._alignment_path_clear(ctx, end_heading, longitudinal, anchor)
 
     def _contact_ready(self, ctx):
         if not self.backend.timed_face_push:
@@ -444,7 +511,14 @@ class FirstPushSkill(PushAsideSkill):
             return False
         forward = np.array([math.cos(ctx.heading), math.sin(ctx.heading)])
         gap, _, yaw = self._box_frame(ctx, travel_direction=forward)
-        return (.20 <= gap <= self.config.max_engage_standoff and abs(yaw) <= self.config.yaw_tolerance
+        if (self.state == 'align_lateral' and self.backend.centering is not None
+                and not self.backend.centering_detail.get('limited_by_sweep')
+                and self.backend.centering_detail.get('measured_closing_mps', 0.) > .01):
+            _, landing = self._nose_ray(ctx, forward)
+            end = landing + self.plan.push_distance * float(forward @ self.tangent)
+            if abs(end) > face_dimensions(ctx.box, self.direction)[1]/2:
+                return False
+        return (.20 <= gap <= self.config.max_engage_standoff and abs(yaw) <= TRIAL_YAW_TOLERANCE
                 and self._contact_face_clear(ctx))
 
     def _push_speed(self, elapsed, attempt_progress):
@@ -456,28 +530,18 @@ class FirstPushSkill(PushAsideSkill):
         approach_speed = math.sqrt(2 * profile.linear_acceleration_mps2 * remaining)
         return min(speed, max(profile.push_start_mps, approach_speed))
 
-    def _selected_face(self, box):
-        axes = rotation(box.orientation)[:2, :2]
-        alignment = self.direction @ axes
-        axis = int(np.argmax(abs(alignment)))
-        return axes[:, axis]*np.sign(alignment[axis]), box.local_dimensions[axis]/2
+    def _nose_ray(self, ctx, forward):
+        nose = (ctx.position + rotation(ctx.orientation) @ [self.backend.nose_offset_m, 0., -.06])[:2]
+        return face_intersection(ctx.box, self.direction, nose, forward)
 
     def _box_frame(self, ctx, travel_direction=None):
         # Intersect the nose's line of travel with the real oriented face. The
         # padded world AABB used for route clearance can be several cm closer.
-        normal, half_depth = self._selected_face(ctx.box)
         nose = (ctx.position + rotation(ctx.orientation) @ [self.backend.nose_offset_m, 0., -.06])[:2]
         delta = np.asarray(ctx.box.xy)-nose
-        toward = normal @ (self.direction if travel_direction is None else travel_direction)
-        gap = (delta @ normal-half_depth)/toward if toward > 0. else math.inf
+        gap, _ = face_intersection(ctx.box, self.direction, nose, self.direction if travel_direction is None else travel_direction)
         yaw_error = (self.push_heading-ctx.heading+math.pi) % (2*math.pi)-math.pi
         return float(gap), float(delta @ self.tangent), yaw_error
-
-    def landing_offset(self, ctx, forward, gap):
-        normal, _ = self._selected_face(ctx.box)
-        tangent = np.array([-normal[1], normal[0]])
-        nose = (ctx.position + rotation(ctx.orientation) @ [self.backend.nose_offset_m, 0., -.06])[:2]
-        return float((nose + max(0., gap)*forward - ctx.box.xy) @ tangent)
 
     def _fail(self, ctx, reason):
         checker = getattr(getattr(ctx, 'layers', None), 'surface_checker', None)
@@ -528,16 +592,17 @@ class FirstPushSkill(PushAsideSkill):
     def _check_straight_push(self, ctx):
         forward = np.array([math.cos(ctx.heading), math.sin(ctx.heading)])
         gap, _, yaw = self._box_frame(ctx, travel_direction=forward)
-        if abs(yaw) > self.config.yaw_tolerance or not .20 <= gap <= self.config.max_engage_standoff:
+        if abs(yaw) > TRIAL_YAW_TOLERANCE or not .20 <= gap <= self.config.max_engage_standoff:
             return 'stopped_pose_outside_standoff_or_heading'
+        _, landing = self._nose_ray(ctx, forward)
         if not self._contact_face_clear(ctx):
-            if abs(self.landing_offset(ctx, forward, gap)) > face_dimensions(ctx.box, self.direction)[1]/2:
+            if abs(landing) > face_dimensions(ctx.box, self.direction)[1]/2:
                 return 'stopped_head_wide_of_face'
             return 'stopped_head_misses_short_face'
         self.engage_box_position = np.array(ctx.box.xy)
         self._transition('engage', ctx, 'stopped_lid_allows_straight_push')
         self.events[-1].update(stopped_at=self.recheck_stopped_at, scan_at=ctx.box_observed_at,
-                               nose_gap_m=gap, landing_offset_m=self.landing_offset(ctx, forward, gap))
+                               nose_gap_m=gap, landing_offset_m=landing)
         return None
 
     def stop_trial(self, now, position, reason, box=None):
@@ -577,6 +642,12 @@ class FirstPushSkill(PushAsideSkill):
         # Preparatory motion keeps the entire box occupied. Starting engagement
         # requires a new scan and a measured stop at the selected face.
         self.precontact_wait = None
+        if (self.backend.timed_face_push and self.contact_started is None and self.started is not None
+                and self.state in ('settle_alignment', 'refine_heading', 'align_lateral', 'align_longitudinal')
+                and self._contact_ready(ctx)):
+            self.backend.centering = None
+            self.backend.centering_detail = {}
+            self._transition('settle_contact', ctx, 'nose_lands_on_selected_face')
         if self.state == 'recheck_lid':
             return self._recheck_lid(ctx)
         if self.state == 'settle_contact':

@@ -330,7 +330,7 @@ def run_live(args, config):
                 controller.fresh_cycle_required = False
                 controller.last_control_lidar_at = snapshot.lidar_at
                 controller.last_control_pose_at = snapshot.pose_at
-                observations.wait_next(snapshot, period, distinct_lidar=pace_on_lidar and not tasks.engine.mapped_route_control)
+                observations.wait_next(snapshot, period, distinct_lidar=pace_on_lidar and not tasks.engine.pose_paced_control)
                 continue
             observation_error = observation_error or step_error
             current_error = observations.last_error or observation_error
@@ -353,7 +353,11 @@ def run_live(args, config):
                 reserve = max(period, controller.last_decision_cost) + 1/control['poll_hz']
                 next_read = min(next_read, controller.last_expires_at-reserve)
             if pace_on_lidar and motion and motion.state == 'active':
-                observations.wait_next(snapshot, period, distinct_lidar=not tasks.engine.mapped_route_control)
+                timeout = period
+                if tasks.engine.preparing_box_push and controller.last_expires_at is not None:
+                    # Wake before the writer expires even if the next scan is late.
+                    timeout = min(period, max(0., controller.last_expires_at - controller.decision_reserve - time.monotonic()))
+                observations.wait_next(snapshot, timeout, distinct_lidar=not tasks.engine.pose_paced_control)
             else:
                 observations.wait_next(snapshot, period, not_before=next_read)
     except Exception as exc:

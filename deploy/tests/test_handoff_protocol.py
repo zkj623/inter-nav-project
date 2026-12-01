@@ -102,6 +102,27 @@ def test_rejected_command_ack_pauses_before_following_state_event(run):
     assert run.controller.task_error == 'motion_command_rejected:command_timeout'
 
 
+@pytest.mark.parametrize('lateral', [0., .13])
+def test_face_preparation_uses_new_odometry_and_stops_before_overrun(run, monkeypatch, lateral):
+    engine, ctl = run.tasks.engine, run.controller
+    engine.auto_face, engine.phase = True, 'skill'
+    scan = run.clock[0] - .20
+    sample = run.sample(lidar_at=scan)
+    ctl.last_control_lidar_at, ctl.last_control_pose_at = scan, sample.pose_at - .04
+    monkeypatch.setattr(run.tasks, 'update', lambda *_: (0., lateral, 0.))
+    ctl.step(sample, run.clock[0])
+    _, _, expiry = run.motion.commands[-1]
+    scan_expiry = scan + ctl.robot['max_data_age_s']
+    assert expiry == scan_expiry if lateral else expiry > scan_expiry
+    ctl.step(sample, run.clock[0])
+    assert len(run.motion.commands) == 1
+    ctl.last_decision_cost = .08
+    current = run.sample(expiry-run.clock[0]-.09)
+    ctl.step(current, run.clock[0])
+    assert ctl.planning_hold['reason'] == 'control_budget'
+    assert run.motion.state == 'stopping' and len(run.motion.commands) == 1
+
+
 def test_already_expired_lease_remains_a_fault_not_a_planning_hold(run):
     current = run.sample()
     run.controller.last_expires_at = run.clock[0]-.001

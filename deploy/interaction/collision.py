@@ -9,6 +9,7 @@ from copy import copy
 from dataclasses import replace
 import math
 import numpy as np
+from scipy.spatial import cKDTree
 
 from grutopia_extension.interactive_navigation.mapping import OccupancyGridMap
 from grutopia_extension.interactive_navigation.go2_voronoi_navigation import body_motion_clear
@@ -102,12 +103,18 @@ class ContactCollisionChecker:
         result[row[valid], col[valid]] = True
         return result
 
-    def _surface_returns(self, points, box, dims, rot):
+    def _surface_returns(self, points, box, dims, rot, *, measured_lid=None):
         local = np.column_stack(((points[:, :2]-box.xy) @ rot, points[:, 2]-box.center_z))
         tol = min(.04, self.profile.release_margin_m)
         inside = (np.abs(local) <= dims/2+tol).all(axis=1)
         surface = (np.abs(np.abs(local)-dims/2) <= tol).any(axis=1)
-        return inside & surface
+        owned = inside & surface
+        if measured_lid is not None and len(measured_lid):
+            # The fit records original XYZ inliers. Some lie just above the
+            # nominal 30 cm lid. Attribute those exact returns, never their cell.
+            distance, _ = cKDTree(measured_lid).query(points, distance_upper_bound=1e-5)
+            owned |= np.isfinite(distance)
+        return owned
 
     def _surface_measured(self, box, dims, rot, raw_hits=None):
         top = self.top_returns.get(box.id)
@@ -122,16 +129,22 @@ class ContactCollisionChecker:
         return (scan_id is not None and scan_id == self.last_scan and len(self.points) > 0
                 and self._surface_measured(box, *self._geometry(box)))
 
-    def surface_cells(self, points, box, *, confirmed_lid=False):
+    def obstacles_beside_target(self, box):
+        z0, z1 = self.config.obstacle_height
+        hits = self.points[(self.points[:, 2] >= z0) & (self.points[:, 2] <= z1)]
+        target = self._surface_returns(hits, box, *self._geometry(box), measured_lid=self.top_returns.get(box.id))
+        return self.evidence.static_occupied | self._point_mask(hits[~target])
+
+    def surface_cells(self, points, box, *, measured_lid=None):
         """Attribute obstacle-height hits to the box, retaining mixed cells."""
         dims, rot = self._geometry(box)
         z0, z1 = self.config.obstacle_height
         obstacles = points[(points[:, 2] >= z0) & (points[:, 2] <= z1)]
-        on_box = self._surface_returns(obstacles, box, dims, rot)
+        on_box = self._surface_returns(obstacles, box, dims, rot, measured_lid=measured_lid)
         hit = self._point_mask(obstacles[on_box])
         mixed = hit & self._point_mask(obstacles[~on_box])
         owned = hit & ~mixed
-        if not confirmed_lid and np.count_nonzero(on_box) < 3:
+        if measured_lid is None and np.count_nonzero(on_box) < 3:
             owned.fill(False)
         return owned, mixed
 

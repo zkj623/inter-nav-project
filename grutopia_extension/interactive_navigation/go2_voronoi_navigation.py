@@ -639,12 +639,20 @@ def body_translation_recovery_clear(planner,boxes,position,heading,target,requir
             or not planner.valid_cell(planner.cell(position)) or not planner.valid_cell(planner.cell(target))):return False
     distance=float(np.linalg.norm(delta))
     first=None;last=None;initial_hit=None;initial_depth=None
-    penetration=distance_transform_edt(~raw)*planner.resolution
+    penetration=None
     for fraction,cell_interval_end in _recovery_translation_samples(position,delta,planner.limits,planner.resolution):
         r,col=planner.cell(position+fraction*delta);rows=r+dy;cols=col+dx
         if rows.min()<0 or cols.min()<0 or rows.max()>=raw.shape[0] or cols.max()>=raw.shape[1]:return False
         hit=~raw[rows,cols]
-        overlap=int(hit.sum());depth=penetration[rows,cols]
+        overlap=int(hit.sum())
+        if first == 0 or (first is None and overlap == 0):
+            # From a clear start every sampled footprint must remain clear.
+            if overlap:return False
+            first=last=0
+            continue
+        if penetration is None:
+            penetration=distance_transform_edt(~raw)*planner.resolution
+        depth=penetration[rows,cols]
         if first is None:
             first=overlap
             # Cell-center and rotated-footprint rounding can move a corner

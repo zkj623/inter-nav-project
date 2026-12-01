@@ -84,6 +84,10 @@ class NavigationController:
             return snapshot.pose_at
         return min(snapshot.lidar_at, snapshot.pose_at)
 
+    @property
+    def decision_reserve(self):
+        return max(.005, self.last_decision_cost*1.5) + 1/self.control['poll_hz'] + .005
+
     def _exclude_stopped_approach_time(self, now):
         hold, engine = self.planning_hold, self.tasks.engine
         if hold['stopped_at'] is not None and engine.phase == 'box_approach' and engine.sub_started is not None:
@@ -421,17 +425,15 @@ class NavigationController:
                         return self.task_error
                     self.pause('control_deadline_missed')
                     return self.task_error
-                if self.tasks.engine.execution.active and self.tasks.engine.phase not in TIMED_PUSH_PHASES:
-                    # Retain the existing contact-skill admission contract.
-                    # This change targets ordinary coordinate navigation.
-                    budget = max(.005, self.last_decision_cost*1.5)+1/self.control['poll_hz']+.005
-                    if remaining < budget:
+                if (self.tasks.engine.preparing_box_push or
+                        (self.tasks.engine.execution.active and self.tasks.engine.phase not in TIMED_PUSH_PHASES)):
+                    if remaining <= self.decision_reserve:
                         if self.last_contact_source_deadline == self.last_expires_at:
                             return self.task_error
                         self._hold('control_budget')
                         return self.task_error
             repeated = (self.last_control_pose_at is not None and snapshot.pose_at <= self.last_control_pose_at
-                        if self.tasks.engine.mapped_route_control
+                        if self.tasks.engine.pose_paced_control
                         else snapshot.lidar_at == self.last_control_lidar_at)
             if (self.tasks.state == 'active' and self.motion and repeated
                     and (self.last_expires_at is None or not self.tasks.engine.execution.active)):
@@ -459,6 +461,9 @@ class NavigationController:
                               else '这个位置暂时看不全箱子，继续规划。', flush=True)
                     if kind == 'post_push_navigation_resumed':
                         print('推箱已停稳，导航正在用新点云检查通往原目标的路线。', flush=True)
+                    if kind == 'timed_push_planned':
+                        print(f"推前复核通过，距箱面 {event['nose_gap_m']*100:.0f} 厘米，"
+                              f"接触后计划直推 {event['target_push_m']*100:.0f} 厘米。", flush=True)
                     if kind == 'post_push_buffer_recovery':
                         print('Go2 在障碍膨胀区内，正在调整站位。', flush=True)
                     if kind == 'push_face_rejected':
@@ -492,7 +497,12 @@ class NavigationController:
                 self._hold('first_push_wait_scan' if engine.phase == 'first_push_wait_scan' else 'interaction_completed')
                 return self.task_error
             if velocity is not None and self.motion and self.tasks.state == 'active':
-                expires = min(now+self.control['command_ttl_s'], self._control_stamp(snapshot)+self.robot['max_data_age_s'])
+                stamp = self._control_stamp(snapshot)
+                if engine.preparing_box_push and not any(velocity):
+                    # A fresh pose measures braking. Lateral motion and contact
+                    # still use the original scan lease at the face.
+                    stamp = snapshot.pose_at
+                expires = min(now+self.control['command_ttl_s'], stamp+self.robot['max_data_age_s'])
                 interaction = engine.interaction_command if engine is not None else None
                 if interaction is not None:
                     expires = min(expires, interaction['source_expires_at'], interaction['deadline'])

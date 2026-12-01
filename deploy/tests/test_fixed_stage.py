@@ -309,7 +309,8 @@ def test_lid_sidestep_without_progress_holds_its_station_until_a_new_lid():
 
 
 @pytest.mark.parametrize('landing,z,blocked,ready', [
-    (.08, .3455, None, True), (-.08, .3455, None, True), (.081, .3455, None, False),
+    (.0965, .3696, None, True), (-.15, .3455, None, True), (.15, .3455, None, True),
+    (.151, .3455, None, False),
     (.04, .40, None, False), (.07, .3455, 'scan', True), (.07, .3455, 'map', True),
 ])
 def test_blocked_sidestep_hands_a_confirmed_short_face_to_the_timed_controller(landing, z, blocked, ready, monkeypatch):

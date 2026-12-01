@@ -23,7 +23,7 @@ def wrap(value):
 def create_push_skill(permission, plan, start, goal, profile, *, config=None, upper_short_end=False, timed_face_push=False):
     settings = replace(config or PushAsideConfig(), **profile.skill_overrides())
     from .first_push import (FirstPushSkill, TRIAL_YAW_TOLERANCE, SHORT_END_YAW_TOLERANCE,
-                             SHORT_END_SETTLED_YAW_TOLERANCE, SHORT_END_MAX_STANDOFF_M, SHORT_END_LANDING_OFFSET_M)
+                             SHORT_END_SETTLED_YAW_TOLERANCE, SHORT_END_MAX_STANDOFF_M)
     skill = PushAsideSkill
     timed_face_push = (timed_face_push or upper_short_end) and profile.mode == 'first_push'
     if profile.mode == 'first_push':
@@ -34,7 +34,6 @@ def create_push_skill(permission, plan, start, goal, profile, *, config=None, up
             settings = replace(settings, alignment_yaw_tolerance=SHORT_END_YAW_TOLERANCE,
                                yaw_tolerance=SHORT_END_SETTLED_YAW_TOLERANCE, alignment_tolerance=.03,
                                max_engage_standoff=SHORT_END_MAX_STANDOFF_M,
-                               preparation_face_offset_max=SHORT_END_LANDING_OFFSET_M, pushing_face_offset_max=.095,
                                contact_face_margin=.02, push_lateral_deadband=.03,
                                brake_before_push_target=False)
     backend = SdkPushBackend(profile, timed_face_push=timed_face_push)
@@ -99,20 +98,14 @@ class SdkPushBackend(PushAsideBackend):
             return False
         maximum = skill.config.pushing_face_offset_max if moving else skill.config.preparation_face_offset_max
         if self.profile.mode == 'first_push':
-            # The 30 cm box meets the leading cap of Head_lower. The upper head
-            # extends above the box. Keep the full head width in the side check.
             forward = np.array([math.cos(ctx.heading), math.sin(ctx.heading)])
-            gap, lateral, _ = skill._box_frame(ctx, travel_direction=forward)
+            gap, landing = skill._nose_ray(ctx, forward)
             if not math.isfinite(gap):
                 return False
-            margin = skill.config.contact_face_margin
-            straight = self.timed_face_push
-            if straight:
-                if abs(skill.landing_offset(ctx, forward, gap)) > maximum + 1e-9:
-                    return False
-                margin = .015
-            elif abs(lateral) > maximum:
-                return False
+            if self.timed_face_push:
+                from .first_push import face_dimensions, lower_head_reaches_face
+                half_width = face_dimensions(ctx.box, skill.direction)[1] / 2
+                return abs(landing) <= half_width + 1e-9 and lower_head_reaches_face(ctx, skill.direction, forward)
             # At an oblique stand-off, a nose currently inside the side edges
             # may pass outside them by the time it reaches the measured face.
             contact_pose = np.array(ctx.position, dtype=float, copy=True)
@@ -120,12 +113,12 @@ class SdkPushBackend(PushAsideBackend):
             face = (contact_pose, ctx.orientation, ctx.box.xy, geometry[2], geometry[0], geometry[1], skill.direction)
             half_extent = max(geometry[0][:2])/2
             lower_cap = ((.337, .340), (-.017, .017), (-.077, -.043))
-            ray = forward if straight else None
-            return (observed_contact_face_clear(*face, half_extent, margin,
-                                                head_bounds=self.profile.head_bounds, travel_direction=ray)
+            _, lateral, _ = skill._box_frame(ctx, travel_direction=forward)
+            return (abs(lateral) <= maximum
+                    and observed_contact_face_clear(*face, half_extent, skill.config.contact_face_margin,
+                                                head_bounds=self.profile.head_bounds)
                     and observed_contact_face_clear(*face, half_extent, .015, head_bounds=lower_cap,
-                                                    require_vertical=not straight, min_vertical_overlap=.015 if straight else None,
-                                                    travel_direction=ray))
+                                                    require_vertical=True))
         return observed_contact_face_clear(ctx.position, ctx.orientation, ctx.box.xy, geometry[2],
             geometry[0], geometry[1], skill.direction, maximum, skill.config.contact_face_margin,
             head_bounds=self.profile.head_bounds, require_vertical=True)
