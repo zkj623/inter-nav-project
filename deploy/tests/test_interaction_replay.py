@@ -27,7 +27,8 @@ class Perception:
 
 
 class Engine:
-    mapped_route_control = False
+    allows_stale_lidar = False
+    phase = 'skill'
 
     def __init__(self):
         self.execution = SimpleNamespace(awaiting_stop=False, identity='synthetic-skill')
@@ -117,14 +118,17 @@ def test_recorded_motion_keeps_task_waiting_but_updates_original_provider_and_ma
     assert gate.reason == 'recorded_robot_still_moving'
 
 
-def test_distinct_recorded_stationary_feedback_restores_handoff_before_next_task_step(source):
+@pytest.mark.parametrize('timed', [False, True])
+def test_distinct_recorded_stationary_feedback_restores_handoff_before_next_task_step(source, timed):
     gate = RecordedInteractionHandoff(load()['runtime']['control'], .4)
     tasks = Tasks()
+    if timed:
+        tasks.engine.phase = 'post_push_reobserve'
     for delta in (0., .1, .2):
-        packet = source(delta)
+        packet = source(delta, lidar_delta=0. if timed else None)
         _, event = gate.update(tasks, packet, packet.captured_at)
     assert gate.pending and tasks.engine.handoffs == 0
-    packet = source(.41)
+    packet = source(.41, lidar_delta=0. if timed else None)
     velocity, event = gate.update(tasks, packet, packet.captured_at)
     assert velocity is None and event['event'] == 'recorded_stop_handoff'
     assert event['evidence_source'] == 'recorded_body_motion' and event['sent_to_robot'] is False

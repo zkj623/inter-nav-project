@@ -6,7 +6,7 @@ import pytest
 
 from deploy.tests.scene_fixtures import SURVEYED_ROOM, fixed_box_config
 from deploy.app.navigation import NavigationEngine
-from deploy.tests.test_online_navigation import config
+from deploy.tests.test_online_navigation import config, observation
 from deploy.tests.test_interaction_execution import profile
 from deploy.tests.test_registered_boxes import cloud
 from grutopia_extension.interactive_navigation.box_push_navigation import BoxState
@@ -72,8 +72,8 @@ def test_all_rejected_faces_wait_and_persist_only_for_current_task():
 
 
 @pytest.mark.parametrize('face_mode', ['upper_short_end', 'auto'])
-@pytest.mark.parametrize('stop', ['timer', 'travel', 'gap_timeout'])
-def test_aligned_field_push_times_the_stroke_from_odometric_face_arrival(stop, face_mode):
+@pytest.mark.parametrize('motion', ['slip', 'early_arrival'])
+def test_aligned_field_push_runs_until_sdk_timer_expires(motion, face_mode):
     from deploy.app.config import load
     from deploy.interaction.first_push import SHORT_END_PUSH_DISTANCE_M
     from deploy.interaction.skill_backend import create_push_skill
@@ -105,7 +105,7 @@ def test_aligned_field_push_times_the_stroke_from_odometric_face_arrival(stop, f
         engine.planner.free[:] = engine.planner.box_free[:] = False
         engine.contact_collision.evidence.static_occupied[:] = True
         engine.contact_collision.points = np.array([[1.30, -.24, .17]])
-    np.testing.assert_allclose(engine._start_timed_push(ctx, .38), [.35, 0., 0.])
+    np.testing.assert_allclose(engine._start_timed_push(ctx), [.35, 0., 0.])
     push = engine.skill.timed_push
     assert push.stroke_seconds == pytest.approx((.40/.35) * 4/3)
     assert not engine.stroke_dispatched
@@ -113,31 +113,22 @@ def test_aligned_field_push_times_the_stroke_from_odometric_face_arrival(stop, f
 
     def step(elapsed, forward):
         engine.now = push.sdk_started_at + elapsed
-        engine.observation['lidar_captured_at'] = engine.now - .1
-        # Lateral drift cannot count towards the initial gap.
-        engine.position[:2] = push.origin + forward * push.forward + [.07, 0.]
+        # The timed command uses odometry. Its duration is independent of LiDAR.
+        engine.observation['lidar_captured_at'] = engine.now - .60
+        engine.position[:2] = push.origin + forward * push.forward
         return engine._timed_push_step()
 
-    np.testing.assert_allclose(step(1.3736, .18), [.35, 0., 0.])
-    np.testing.assert_allclose(step(3.00, push.gap-.02), [.35, 0., 0.])
-    assert push.face_reached_at is None
-    if stop == 'gap_timeout':
-        assert step(push.approach_timeout+.01, push.gap-.04) is None
-        assert engine.result['reason'] == 'push_aside:timed_push_gap_not_reached'
-        return
-    np.testing.assert_allclose(step(3.10, push.gap+.005), [.50, 0., 0.])
-    assert engine.interaction_command['forward_duration_s'] == pytest.approx(3.10 + push.stroke_seconds)
-    # Passing both former stop thresholds still leaves a forward stroke.
-    np.testing.assert_allclose(step(3.10+.40/.35+.01, push.gap+.41), [.50, 0., 0.])
-    elapsed = 3.10 + push.stroke_seconds
-    if stop == 'travel':
-        np.testing.assert_allclose(step(elapsed-.008, push.gap+push.distance-.02), [.20, 0., 0.])
-        np.testing.assert_allclose(step(elapsed-.005, push.gap+push.distance), [0., 0., 0.])
-    else:
-        np.testing.assert_allclose(step(elapsed+.01, push.gap+.45), [0., 0., 0.])
+    duration = push.approach_seconds + push.stroke_seconds
+    np.testing.assert_allclose(step(push.approach_seconds-.01, 0.), [.35, 0., 0.])
+    travel = 0. if motion == 'slip' else push.gap + push.distance + .01
+    velocity = step(push.approach_seconds+.01, travel)
+    assert velocity[0] > 0. and not any(velocity[1:])
+    assert push.stroke_announced and engine.interaction_command['forward_duration_s'] == duration
+    assert step(duration-.005, travel)[0] > 0.
+    np.testing.assert_allclose(step(duration+.001, travel), 0.)
     assert engine.phase == 'push_settle'
-    done, = [event for event in engine.events if event['event'] == 'timed_push_elapsed']
-    assert done['reason'] == ('forward_travel' if stop == 'travel' else 'stroke_timer')
+    done, = [event for event in engine.events if event.get('event') == 'timed_push_elapsed']
+    assert done['reason'] == 'stroke_timer' and done['forward_travel_m'] == pytest.approx(travel)
 
 
 
@@ -457,11 +448,12 @@ def test_auto_push_preflight_applies_field_line_to_robot_at_end_of_stroke(depth,
     engine.skill.contact_started = engine.now = 10.
     engine.heading, engine.tilt = -np.pi/2, 0.
     engine.position = np.array([1.5, box.xy[1]+depth/2+engine.contact_profile.nose_offset_m+.30, .32])
+    engine.linear = engine.angular = np.zeros(3)
     engine.layers.decision = {}
     engine.observation = {'lidar_captured_at': engine.now}
     ctx = SimpleNamespace(box=box, boxes=[box], position=engine.position, heading=engine.heading,
                           orientation=(np.sqrt(.5), 0., 0., -np.sqrt(.5)))
-    velocity = engine._start_timed_push(ctx, .38)
+    velocity = engine._start_timed_push(ctx)
     if robot_fits:
         assert engine.phase == 'timed_push' and velocity[0] > 0.
     else:
@@ -469,10 +461,8 @@ def test_auto_push_preflight_applies_field_line_to_robot_at_end_of_stroke(depth,
         assert not engine.execution.active and engine.events[-1]['reason'] == 'robot_push_outside_world_boundary'
 
 
-@pytest.mark.parametrize('side_wall', [False, True])
-def test_new_wall_at_launch_shortens_stroke_or_blocks_robot_flank(side_wall):
+def test_committed_stroke_ignores_clouds_until_the_sdk_timer_expires(monkeypatch):
     from deploy.app.config import load
-    from deploy.interaction.first_push import SHORT_END_PUSH_DISTANCE_M
     from deploy.interaction.skill_backend import create_push_skill
     from deploy.tests.test_sdk_contact_profile import permission
 
@@ -482,8 +472,10 @@ def test_new_wall_at_launch_shortens_stroke_or_blocks_robot_flank(side_wall):
     engine.layers.observed[:] = engine.layers.global_observed[:] = True
     engine.layers._bind_local()
     dims = (.80, .30, .30)
-    box = BoxState('box-1', (1.1, 0.), dims, local_dimensions=dims, orientation=(1., 0., 0., 0.), center_z=.15)
-    plan = SimpleNamespace(box_id=box.id, direction=(1., 0.), push_distance=SHORT_END_PUSH_DISTANCE_M)
+    # Run a381e87f selected 30 cm at 12 cm/s and stopped 0.76 s into its approach.
+    center_x = .5155669537657944 + engine.contact_profile.nose_offset_m + dims[0]/2
+    box = BoxState('box-1', (center_x, 0.), dims, local_dimensions=dims, orientation=(1., 0., 0., 0.), center_z=.15)
+    plan = SimpleNamespace(box_id=box.id, direction=(1., 0.), push_distance=.30, timed_speed_mps=.12)
     engine.skill = create_push_skill(permission(object_id=box.id), plan, (0., 0.), (4., 0.),
                                      engine.contact_profile, timed_face_push=True)
     engine.skill.contact_started = engine.now = 10.
@@ -493,31 +485,30 @@ def test_new_wall_at_launch_shortens_stroke_or_blocks_robot_flank(side_wall):
     engine.layers.decision = {}
     engine.observation = {'lidar_captured_at': engine.now}
     ctx = SimpleNamespace(box=box, boxes=[box], position=engine.position, heading=0., orientation=box.orientation)
-    wall = [.56, .30, .20] if side_wall else [1.96, .02, .20]
-    checker = engine.contact_collision
-    checker.points = np.array([[1.18, .04, .345], wall])
-    checker.top_returns = {box.id: checker.points[:1]}
-    velocity = engine._start_timed_push(ctx, .38)
-    if side_wall:
-        assert not engine.execution.active and not any(velocity)
-        assert engine.events[-1]['reason'] == 'no_clear_straight_push'
-    else:
-        push = engine.skill.timed_push
-        np.testing.assert_allclose(velocity, [.35, 0., 0.])
-        assert engine.execution.active and push.end_speed < velocity[0]
-        assert .10 <= push.distance < plan.push_distance
-        stop = lambda v: engine.contact_profile.stopping_distance(v, pushing=True, command_speed=v)
-        reserve = stop(push.end_speed)
-        assert push.distance + reserve < wall[0] - (box.xy[0] + dims[0]/2)
-        engine.push_speed_sent(box.id, interaction_id=engine.interaction_command['id'], worker_at=engine.now)
-        for travel in (0., push.gap - .05, push.gap + .001, push.gap + push.distance - .01):
-            engine.now += .1
-            engine.observation['lidar_captured_at'] = engine.now
-            engine.position[:2] = push.origin + push.forward * travel
-            command = engine._timed_push_step()
-            remaining = push.gap + push.distance - travel
-            assert stop(command[0]) <= remaining + reserve + 1e-9
-            assert command[0] > 0. and not any(command[1:])
+    engine.status = 'running'
+    engine.planner.free[:] = False
+    cloud_points = [[.52, .20, .17], [.52, .20, .25]]
+    engine.contact_collision.points = np.array(cloud_points)
+    velocity = engine._start_timed_push(ctx)
+    push = engine.skill.timed_push
+    np.testing.assert_allclose(velocity, [push.approach_speed, 0., 0.])
+    assert push.distance == plan.push_distance and push.speed == plan.timed_speed_mps
+    assert push.duration == pytest.approx(6.79639, abs=.00001)
+    engine.push_speed_sent(box.id, interaction_id=engine.interaction_command['id'], worker_at=engine.now)
+
+    def unexpected_mapping(*args, **kwargs):
+        pytest.fail('The timed stroke must not wait for mapping or collision checks')
+
+    monkeypatch.setattr(engine.layers, 'update', unexpected_mapping)
+    monkeypatch.setattr(engine.contact_collision, 'update', unexpected_mapping)
+    for step, (elapsed, points) in enumerate(((.76, cloud_points), (push.duration - .001, [])), 1):
+        now = push.sdk_started_at + elapsed
+        obs = observation(step=step, position=engine.position.copy(), points=points)
+        obs['lidar_captured_at'] = now - .60
+        np.testing.assert_allclose(engine.update(obs, now), [.12, 0., 0.])
+    now = push.sdk_started_at + push.duration + .001
+    np.testing.assert_array_equal(engine.update(obs, now), np.zeros(3))
+    assert engine.phase == 'push_settle'
 
 
 def test_retreat_uses_translation_stopping_response(monkeypatch):

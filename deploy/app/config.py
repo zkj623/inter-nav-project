@@ -54,7 +54,7 @@ def load(directory=None, *, interaction_path=None):
                 raise ValueError(f'{group}.{key} must be positive')
     control = result['runtime']['control']
     # Only the validated interaction preset can authorize contact or a field push start.
-    for key in ('contact_limits', 'contact_max_duration_s', 'field_push_launch_speeds', 'timed_push_speeds'):
+    for key in ('contact_limits', 'contact_max_duration_s', 'field_sidestep_max_mps', 'field_push_launch_speeds', 'timed_push_speeds'):
         control.pop(key, None)
     for key, value in control.items():
         if not isinstance(value, (int, float)) or value <= 0:

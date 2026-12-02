@@ -19,6 +19,32 @@ def control():
                                     acceleration=.2, angular_acceleration=.4))
 
 
+def test_field_timer_survives_recorded_scan_handoff_and_stops_on_sensor_loss():
+    from deploy.app.controller import NavigationController
+    from deploy.app.tasks import Tasks
+
+    cfg = load()
+    controller = NavigationController(cfg, Tasks(cfg['navigation'], interaction=cfg['interaction']), None, None)
+    controller.tasks.engine.phase = 'timed_push'
+    guard = CommandGuard(controller.control)
+    guard.arm(2116.84)
+    packet = dict(id='box-1:0', object_id='box-1', phase='timed_push', deadline=2120.,
+                  limits=controller.control['contact_limits'], forward_duration_s=2.553)
+    # Real commands 576 and 577. The second reached the writer 0.35 ms after
+    # the previous 380 ms box-observation lease, with a newer navigation scan.
+    for scan, pose, generated, received in ((2116.50762351, 2116.606676502, 2116.851201888, 2116.8673216),
+                                            (2116.606676502, 2116.706683576, 2116.867529856, 2116.887975136)):
+        stamp = controller._control_stamp(SimpleNamespace(pose_at=pose, lidar_at=scan))
+        assert stamp == pose
+        expires, lease = controller._command_lease(generated, stamp, packet)
+        assert guard.submit((.35, 0., 0.), generated, expires, received, lease)
+        assert guard.tick(received)[0] > 0.
+        if guard.forward_started_at is None:
+            guard.forward_started_at = received
+    assert guard.tick(expires) is None
+    assert guard.reason == 'interaction_observation_expired'
+
+
 def envelope(now=10., **changes):
     packet = dict(id='skill-1/segment-1', source_expires_at=now+.25, deadline=10.5,
                   phase='engage', limits=control()['contact_limits'].copy())

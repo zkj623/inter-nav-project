@@ -4,10 +4,17 @@ from uuid import uuid4
 
 
 TIMED_PUSH_PHASES = frozenset({'timed_push', 'push_settle'})
+# Maximum lifetime of one pre-contact lateral stride. The independent SDK
+# writer releases it unless another checked stride arrives.
+FIELD_SIDESTEP_SECONDS = .16
 
 CONTACT_PHASES = frozenset({'engage', 'push', 'settle_push_progress', 'brake_after_push',
     'retreat', 'settle_after_retreat', 'settle_blocked_retreat', 'recover_release_pose',
     'settle_released_corridor', 'verify_passage', 'reobserve'})
+
+
+def is_lateral_stride(velocity):
+    return abs(velocity[1]) > abs(velocity[0]) and abs(velocity[2]) < 1e-8
 
 
 class InteractionExecution:

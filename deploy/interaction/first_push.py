@@ -21,8 +21,6 @@ from .profile import ContactProfile
 TRIAL_DISTANCE_M = .10
 SHORT_END_PUSH_DISTANCE_M = .40 * 4 / 3
 SHORT_END_APPROACH_MAX_MPS = .35
-# Run f407ca52 averaged 0.09 m/s while covering the initial gap at a 0.20 m/s request.
-SHORT_END_APPROACH_BUDGET_MPS = .08
 TRIAL_YAW_TOLERANCE = math.radians(15.)
 # The field robot can spring back to 6.7° as it settles. Keep the tighter
 # aiming band during a turn and use the settled band through lid centering.
@@ -33,7 +31,7 @@ NEARBY_TURN_RADIUS_M = .16
 MAX_SIDE_STAGE_OFFSET_M = .32
 SHORT_END_MAX_STANDOFF_M = .75
 SHORT_END_CENTER_BAND_M = .05
-FACE_EDGE_MARGIN_M = .03
+SHORT_END_LANDING_OFFSET_M = .08
 
 
 @dataclass(frozen=True)
@@ -51,8 +49,8 @@ def face_dimensions(box, direction):
     return box.local_dimensions[axis], box.local_dimensions[1-axis]
 
 
-def face_landing_limit(width):
-    return max(0., width / 2 - FACE_EDGE_MARGIN_M)
+def face_landing_limit(width, maximum=SHORT_END_LANDING_OFFSET_M):
+    return min(width / 2, maximum)
 
 
 def face_intersection(box, direction, nose, forward):
@@ -100,41 +98,29 @@ class TimedFacePush:
     distance: float
     speed: float
     planned_at: float
-    scan_max_age: float
     forward: np.ndarray
-    end_speed: float
-    profile: ContactProfile
-    face_reached_at: float | None = None
     sdk_started_at: float | None = None
-
-    def speed_limit(self, remaining):
-        # Invert the profile's stopping distance. The swept corridor includes
-        # the reserve for end_speed beyond the endpoint, plus the travel left.
-        acceleration = self.profile.linear_acceleration_mps2
-        offset = acceleration * self.profile.push_stop_seconds
-        safe_speed = math.sqrt((self.end_speed + offset)**2 + 2*acceleration*max(0., remaining)) - offset
-        return min(self.speed, safe_speed)
+    stroke_announced: bool = False
 
     @property
     def approach_speed(self):
-        return min(self.speed_limit(self.gap + self.distance), SHORT_END_APPROACH_MAX_MPS)
+        return min(self.speed, SHORT_END_APPROACH_MAX_MPS)
 
     @property
-    def approach_timeout(self):
-        return self.gap / min(SHORT_END_APPROACH_BUDGET_MPS, self.approach_speed)
+    def approach_seconds(self):
+        return self.gap / self.approach_speed
 
     @property
     def stroke_seconds(self):
-        # Preserve the pre-increase stroke budget on a slowing, loaded gait.
-        # The odometry distance limit can finish a faster stroke sooner.
-        return self.distance / min(self.end_speed, SHORT_END_APPROACH_MAX_MPS)
+        return self.distance / self.approach_speed
 
     @property
     def duration(self):
-        approach = self.approach_timeout
-        if self.face_reached_at is not None:
-            approach = min(approach, self.face_reached_at - self.sdk_started_at)
-        return approach + self.stroke_seconds
+        return self.approach_seconds + self.stroke_seconds
+
+    @property
+    def maximum_box_travel(self):
+        return self.speed * self.stroke_seconds
 
 
 def face_turn_profile(profile, navigation_yaw_limit):
@@ -143,7 +129,7 @@ def face_turn_profile(profile, navigation_yaw_limit):
     cap = min(max(.60, profile.max_yaw_rps), navigation_yaw_limit)
     # Include the angle swept while the faster request ramps down to zero.
     stop_seconds = profile.yaw_stop_seconds + cap / (2*profile.yaw_acceleration_rps2)
-    return replace(profile, min_yaw_rps=min(.50, cap), max_yaw_rps=cap, yaw_stop_seconds=stop_seconds)
+    return replace(profile, min_yaw_rps=min(profile.min_yaw_rps, cap), max_yaw_rps=cap, yaw_stop_seconds=stop_seconds)
 
 
 def trial_sweep_clear(planner, tracked, direction, boxes, free, profile, push_distance=TRIAL_DISTANCE_M,
@@ -166,12 +152,10 @@ def box_stroke_mask(planner, tracked, direction, distance, padding):
     return planner.box_mask(swept, xy=np.asarray(box.xy) + direction * distance/2, padding=padding)
 
 
-def box_stroke_clear(planner, tracked, direction, boxes, free, profile, distance, *, obstacles=None):
+def box_stroke_clear(planner, tracked, direction, boxes, free, profile, distance):
     """Check the padded box footprint along the given displacement."""
     mask = box_stroke_mask(planner, tracked, direction, distance, profile.stop_margin_m)
     if mask is None or not box_sweep_space(planner, free)[mask].all():
-        return False
-    if obstacles is not None and obstacles[mask].any():
         return False
     mixed = getattr(planner, 'mixed_box_cells', {}).get(tracked.id)
     if mixed is not None and (mask & mixed).any():
@@ -206,10 +190,11 @@ def timed_stroke_options(maximum, resolution):
 
 def timed_stroke_speed(distance, maximum_speed, profile, sweep_clear):
     # A slower push needs less space beyond its endpoint to stop.
-    for speed in dict.fromkeys((maximum_speed, min(maximum_speed, profile.push_max_mps),
+    for speed in dict.fromkeys((maximum_speed, min(maximum_speed, SHORT_END_APPROACH_MAX_MPS),
+                                min(maximum_speed, profile.push_max_mps),
                                 min(maximum_speed, profile.push_start_mps))):
         reserve = profile.stopping_distance(speed, pushing=True, command_speed=speed)
-        if sweep_clear(distance + reserve):
+        if sweep_clear(distance * speed / min(speed, SHORT_END_APPROACH_MAX_MPS) + reserve):
             return speed
     return None
 
@@ -246,11 +231,8 @@ class RegisteredFacePlanner(SidePushPlanner):
         return (u, -u, v, -v)
 
     @staticmethod
-    def _centering_path_clear(planner, boxes, stage, heading, tangent, lateral, face_width):
-        limit = face_landing_limit(face_width)
-        if abs(lateral) <= limit:
-            return True
-        band = max(0., limit - PushAsideConfig.alignment_tolerance)
+    def _centering_path_clear(planner, boxes, stage, heading, tangent, lateral, face_width, profile):
+        band = np.clip(face_width / 2 - profile.head_half_width_m - .05, 0., SHORT_END_CENTER_BAND_M)
         travel = lateral - np.clip(lateral, -band, band)
         return body_translation_recovery_clear(planner, boxes, stage, heading, stage + travel*tangent)
 
@@ -268,7 +250,7 @@ class RegisteredFacePlanner(SidePushPlanner):
         half_extent = abs(direction @ axes) @ np.asarray(box.local_dimensions[:2]) / 2
         nose_gap = delta @ direction - half_extent - profile.nose_offset_m
         width = face_dimensions(box, direction)[1]
-        if abs(lateral) > max(width / 2, MAX_SIDE_STAGE_OFFSET_M) or not .20 <= nose_gap <= SHORT_END_MAX_STANDOFF_M:
+        if abs(lateral) > MAX_SIDE_STAGE_OFFSET_M or not .20 <= nose_gap <= SHORT_END_MAX_STANDOFF_M:
             return False
         check = copy(self)
         SdkNavigationMotion(profile).bind(check)
@@ -276,7 +258,7 @@ class RegisteredFacePlanner(SidePushPlanner):
         end = heading + (target_yaw - heading + math.pi) % (2 * math.pi) - math.pi
         return (body_rotation_clear(check, boxes, xy, heading, end)
                 and self._centering_path_clear(check, boxes, xy, end, tangent, lateral,
-                                               width))
+                                               width, profile))
 
     def turn_standoff(self, position, heading, plan, boxes, backoff, arrival_tolerance, yaw_tolerance=TRIAL_YAW_TOLERANCE):
         """Return the current or a farther standing offset on the same face normal."""
@@ -448,7 +430,7 @@ class RegisteredFacePlanner(SidePushPlanner):
             end = yaw + (target_yaw - yaw + math.pi) % (2*math.pi) - math.pi
             if body_rotation_clear(check, boxes, stage, yaw, end) and (
                     not offset or self._centering_path_clear(check, boxes, stage, target_yaw, tangent,
-                                                            -offset, face_width)):
+                                                            -offset, face_width, profile)):
                 return stage, path
         # A scan from nearer the box can reveal the turn. Recheck the full
         # rotation at the actual stopped pose before issuing any yaw command.
@@ -492,8 +474,10 @@ class FirstPushSkill(PushAsideSkill):
         self.measurement = {}
         self.precontact_wait = None
         self.guidance_box = None
+        self.mapped_box_at = None
         self.recheck_stopped_at = None
         self.recheck_wide_since = None
+        self.recentering_landing = False
         self.timed_push = None
 
     def start_at_confirmed_face(self, position, box, now):
@@ -510,6 +494,15 @@ class FirstPushSkill(PushAsideSkill):
                             'from': 'prepare', 'to': self.state, 'reason': 'use_confirmed_face_stage'})
 
     def _lateral_alignment_error(self, ctx):
+        if self.recentering_landing:
+            forward = np.array([math.cos(ctx.heading), math.sin(ctx.heading)])
+            _, landing = self._nose_ray(ctx, forward)
+            # The ray's landing changes linearly with a sidestep at fixed yaw.
+            # Use the confirmed face, since that is what the stop gate checks.
+            _, shifted = self._nose_ray(ctx, forward, lateral_shift=.01)
+            change = shifted - landing
+            if math.isfinite(change) and abs(change) > 1e-6:
+                return -.01 * landing / change
         if self.contact_started is None and self.guidance_box is not None:
             ctx = replace(ctx, box=self.guidance_box)
         forward = np.array([math.cos(ctx.heading), math.sin(ctx.heading)])
@@ -517,15 +510,7 @@ class FirstPushSkill(PushAsideSkill):
         limit = self.config.heading_drift_tolerance if self.backend.timed_face_push else self.config.yaw_tolerance
         if abs(yaw_error) > limit or not math.isfinite(gap):
             return super()._lateral_alignment_error(ctx)
-        if self.backend.timed_face_push:
-            _, landing = self._nose_ray(ctx, forward)
-            limit = face_landing_limit(face_dimensions(ctx.box, self.direction)[1])
-            # During a necessary sidestep, leave room for yaw drift along the
-            # stroke if the carton slides along its normal.
-            drift = self.plan.push_distance * float(forward @ self.tangent)
-            band = max(0., limit - self.config.alignment_tolerance)
-            target = np.clip(landing, min(0., -band - min(0., drift)), max(0., band - max(0., drift)))
-            return float(target - landing)
+        # Center the current nose and its projected landing together.
         return lateral - .5 * max(0., gap) * float(forward @ self.tangent)
 
     def _alignment_path_clear(self, ctx, end_heading, longitudinal, anchor):
@@ -536,17 +521,13 @@ class FirstPushSkill(PushAsideSkill):
     def _contact_ready(self, ctx):
         if not self.backend.timed_face_push:
             return super()._contact_ready(ctx)
-        if ctx.box_observation_id is None:
+        if self.recentering_landing and self.state == 'align_lateral':
+            # A lean into the acceptance band must not interrupt this stride.
+            return False
+        if ctx.box_observation_id is None and self.mapped_box_at is None:
             return False
         forward = np.array([math.cos(ctx.heading), math.sin(ctx.heading)])
         gap, _, yaw = self._box_frame(ctx, travel_direction=forward)
-        if (self.state == 'align_lateral' and self.backend.centering is not None
-                and not self.backend.centering_detail.get('limited_by_sweep')
-                and self.backend.centering_detail.get('measured_closing_mps', 0.) > .01):
-            _, landing = self._nose_ray(ctx, forward)
-            end = landing + self.plan.push_distance * float(forward @ self.tangent)
-            if abs(end) > face_dimensions(ctx.box, self.direction)[1]/2:
-                return False
         return (.20 <= gap <= self.config.max_engage_standoff and abs(yaw) <= self.config.yaw_tolerance
                 and self._contact_face_clear(ctx))
 
@@ -559,9 +540,9 @@ class FirstPushSkill(PushAsideSkill):
         approach_speed = math.sqrt(2 * profile.linear_acceleration_mps2 * remaining)
         return min(speed, max(profile.push_start_mps, approach_speed))
 
-    def _nose_ray(self, ctx, forward):
+    def _nose_ray(self, ctx, forward, *, lateral_shift=0.):
         nose = (ctx.position + rotation(ctx.orientation) @ [self.backend.nose_offset_m, 0., -.06])[:2]
-        return face_intersection(ctx.box, self.direction, nose, forward)
+        return face_intersection(ctx.box, self.direction, nose + lateral_shift * self.tangent, forward)
 
     def _box_frame(self, ctx, travel_direction=None):
         # Intersect the nose's line of travel with the real oriented face. The
@@ -582,8 +563,11 @@ class FirstPushSkill(PushAsideSkill):
                 and self.state in ('align_lateral', 'settle_contact')
                 and reason in ('lid_centering_no_progress', 'sdk_alignment_stalled', 'sdk_body_or_box_sweep_blocked')):
             self._transition('recheck_lid', ctx, reason)
+            if self.backend.centering_detail:
+                self.events[-1]['sidestep'] = self.backend.centering_detail.copy()
             self.precontact_wait = 'braking_for_lid_recheck'
             self.backend.centering = None
+            self.backend.centering_detail = {}
             return self._output()
         return super()._fail(ctx, reason)
 
@@ -600,14 +584,24 @@ class FirstPushSkill(PushAsideSkill):
                 self.recheck_stopped_at = ctx.now
                 self.events.append(dict(event='lid_recheck_stopped', time_s=ctx.now,
                                         position_xy=ctx.position[:2].tolist(), heading_rad=ctx.heading))
-            if (not ctx.box_top_observed or ctx.box_observation_id is None or ctx.box_observed_at is None
-                    or not self.recheck_stopped_at < ctx.box_observed_at <= ctx.now):
+            if self.mapped_box_at is None and (not ctx.box_top_observed or ctx.box_observation_id is None
+                    or ctx.box_observed_at is None or not self.recheck_stopped_at < ctx.box_observed_at <= ctx.now):
                 self.precontact_wait = 'waiting_for_stopped_lid'
-            elif ctx.map_observed_at is None or not self.recheck_stopped_at < ctx.map_observed_at <= ctx.now:
+            elif self.mapped_box_at is None and (ctx.map_observed_at is None or
+                    not self.recheck_stopped_at < ctx.map_observed_at <= ctx.now):
                 self.precontact_wait = 'waiting_for_push_map'
             else:
                 self.precontact_wait = self._check_straight_push(ctx)
         if self.precontact_wait == 'stopped_head_wide_of_face':
+            if self.mapped_box_at is not None:
+                if self.recentering_landing:
+                    return self._fail(ctx, 'confirmed_landing_outside_face')
+                self.recentering_landing = True
+                self.recheck_stopped_at = None
+                self.precontact_wait = None
+                self.backend.centering = None
+                self._transition('align_lateral', ctx, 'correct_stopped_landing')
+                return self._output()
             if self.recheck_wide_since is None:
                 self.recheck_wide_since = ctx.box_observed_at
             if ctx.box_observed_at - self.recheck_wide_since >= self.backend.profile.box_settle_seconds:
@@ -629,13 +623,23 @@ class FirstPushSkill(PushAsideSkill):
             return None
         _, landing = self._nose_ray(ctx, forward)
         if not self._contact_face_clear(ctx):
-            if abs(landing) > face_landing_limit(face_dimensions(ctx.box, self.direction)[1]) + 1e-9:
+            limit = face_landing_limit(face_dimensions(ctx.box, self.direction)[1])
+            if abs(landing) > limit + 1e-9:
+                if self.mapped_box_at is not None:
+                    self.events.append(dict(event='box_landing_outside_face', time_s=ctx.now, box_id=ctx.box.id,
+                                            landing_offset_m=landing, allowed_offset_m=limit,
+                                            will_recenter=not self.recentering_landing))
                 return 'stopped_head_wide_of_face'
             return 'stopped_head_misses_short_face'
         self.engage_box_position = np.array(ctx.box.xy)
-        self._transition('engage', ctx, 'stopped_lid_allows_straight_push')
-        self.events[-1].update(stopped_at=self.recheck_stopped_at, scan_at=ctx.box_observed_at,
-                               nose_gap_m=gap, landing_offset_m=landing)
+        reason = ('stopped_lid_allows_straight_push' if self.mapped_box_at is None
+                  else 'mapped_box_allows_straight_push')
+        self._transition('engage', ctx, reason)
+        self.events[-1].update(stopped_at=self.recheck_stopped_at, nose_gap_m=gap, landing_offset_m=landing)
+        if self.mapped_box_at is None:
+            self.events[-1]['scan_at'] = ctx.box_observed_at
+        else:
+            self.events[-1]['box_observed_at'] = self.mapped_box_at
         return None
 
     def stop_trial(self, now, position, reason, box=None):
@@ -673,7 +677,7 @@ class FirstPushSkill(PushAsideSkill):
 
     def _step(self, ctx):
         # Preparatory motion keeps the entire box occupied. Starting engagement
-        # requires a new scan and a measured stop at the selected face.
+        # requires a current obstacle map and a measured stop at the selected face.
         self.precontact_wait = None
         if (self.backend.timed_face_push and self.contact_started is None and self.started is not None
                 and self.state in ('settle_alignment', 'refine_heading', 'align_lateral', 'align_longitudinal')
@@ -681,16 +685,16 @@ class FirstPushSkill(PushAsideSkill):
             self.backend.centering = None
             self.backend.centering_detail = {}
             self._transition('settle_contact', ctx, 'nose_lands_on_selected_face')
-        if self.state == 'recheck_lid':
+        if self.state == 'recheck_lid' or (self.state == 'settle_contact' and self.recentering_landing):
             return self._recheck_lid(ctx)
         if self.state == 'settle_contact':
             if ctx.box_observation_id is not None:
                 reason = self.backend.observe_box(self, ctx)
                 if reason:
                     return self._fail(ctx, reason)
-            if ctx.box_observation_id is None or ctx.box_observed_at <= self.state_since:
+            if self.mapped_box_at is None and (ctx.box_observation_id is None or ctx.box_observed_at <= self.state_since):
                 self.precontact_wait = 'waiting_for_box_face'
-            elif not self.backend.box_motion.settled:
+            elif self.mapped_box_at is None and not self.backend.box_motion.settled:
                 self.precontact_wait = 'waiting_for_settled_box'
             elif ctx.map_observed_at is None or ctx.map_observed_at <= self.state_since:
                 self.precontact_wait = 'waiting_for_push_map'
@@ -771,14 +775,15 @@ class FirstPushSkill(PushAsideSkill):
     def report(self):
         report = {**super().report(), 'first_push': dict(self.measurement),
                 'selected_push_speed_mps': self.config.push_max_speed if self.contact_started is not None else None}
+        if self.mapped_box_at is not None:
+            report.update(object_pose_feedback='registered_box_map', box_observed_at=self.mapped_box_at)
         if self.timed_push is not None:
             push = self.timed_push
-            stroke_speed = push.speed_limit(push.distance)
-            report['selected_push_speed_mps'] = stroke_speed
+            report['selected_push_speed_mps'] = push.speed
             report['timed_push'] = dict(nose_gap_m=push.gap, target_push_m=push.distance,
-                                        speed_mps=stroke_speed, end_speed_mps=push.end_speed,
+                                        speed_mps=push.speed, maximum_box_travel_m=push.maximum_box_travel,
                                         approach_speed_mps=push.approach_speed, duration_s=push.duration,
                                         planned_at=push.planned_at, sdk_started_at=push.sdk_started_at,
-                                        approach_timeout_s=push.approach_timeout, face_reached_at=push.face_reached_at,
+                                        approach_seconds=push.approach_seconds,
                                         stroke_seconds=push.stroke_seconds)
         return report

@@ -92,7 +92,7 @@ def run_replay(args, config):
             now = snapshot.captured_at
             if snapshot.geometry_calibrated:
                 check_observation(snapshot, now, config['robot'], config['runtime']['control'],
-                                  operating_map, mapped_route=tasks.engine.mapped_route_control)
+                                  operating_map, mapped_route=tasks.engine.allows_stale_lidar)
             else:
                 snapshot.require_fresh(now, config['robot']['max_data_age_s'])
             if not started and args.task == 'navigate':
@@ -348,18 +348,15 @@ def run_live(args, config):
                 print(f'状态={tasks.state} 任务={tasks.mode} 运动={motion.state if motion else "disabled"}'
                       f' 观测={"ready" if snapshot else "waiting"} 建图={tasks.map_ready} 最近错误={current_error}', flush=True)
                 last_status = now
-            next_read = decision_due
+            # Wait for fresh feedback on the ordinary control cadence. A live lease
+            # can be used until its actual deadline, independent of earlier cycle costs.
+            timeout = period
             if controller.last_expires_at is not None:
-                reserve = max(period, controller.last_decision_cost) + 1/control['poll_hz']
-                next_read = min(next_read, controller.last_expires_at-reserve)
+                timeout = min(period, max(0., controller.last_expires_at - time.monotonic()))
             if pace_on_lidar and motion and motion.state == 'active':
-                timeout = period
-                if tasks.engine.preparing_box_push and controller.last_expires_at is not None:
-                    # Wake before the writer expires even if the next scan is late.
-                    timeout = min(period, max(0., controller.last_expires_at - controller.decision_reserve - time.monotonic()))
                 observations.wait_next(snapshot, timeout, distinct_lidar=not tasks.engine.pose_paced_control)
             else:
-                observations.wait_next(snapshot, period, not_before=next_read)
+                observations.wait_next(snapshot, timeout, not_before=decision_due)
     except Exception as exc:
         reason, error = 'runtime_error', f'{type(exc).__name__}: {exc}'
         print(error, flush=True)

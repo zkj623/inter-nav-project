@@ -4,6 +4,7 @@ from time import perf_counter
 import math
 import numpy as np
 from .navigation import NavigationEngine
+from deploy.interaction.execution import TIMED_PUSH_PHASES
 
 
 BOX_SCAN_WAITS = {'waiting_for_blocking_box_scan', 'confirming_box_candidate', 'waiting_for_field_scan', 'waiting_for_exploration_scan', 'waiting_for_registered_box', 'waiting_for_motion_feedback', 'reselect_push_face', 'all_push_faces_rejected',
@@ -168,7 +169,7 @@ class Tasks:
         observation = {**snapshot.observation, 'velocity': tuple(snapshot.velocity),
                        'lidar_captured_at': snapshot.lidar_at}
         with self._measure('perception_s'):
-            boxes, recognition = self._perceive(snapshot, now)
+            boxes, recognition = ((), None) if self.engine.phase in TIMED_PUSH_PHASES else self._perceive(snapshot, now)
         if advance and self.state == 'active':
             self.elapsed += max(0., now-self.last_time)
             self.last_time = now
@@ -188,7 +189,8 @@ class Tasks:
             self.last_lidar = self.engine.layers.last_scan
             if self.last_lidar == observation['sensors']['lidar'].get('physics_step'):
                 self.last_mapping_at = snapshot.lidar_at
-        if advance and self.state == 'active' and self.engine.status != 'failed':
+        if (advance and self.state == 'active' and self.engine.status != 'failed'
+                and self.engine.phase not in TIMED_PUSH_PHASES and self.engine.phase != 'post_push_reobserve'):
             with self._measure('goal_check_s'):
                 self.check_navigation_goal(self.engine.goal)
         if advance and self.state == 'active' and self.engine.status in ('completed', 'failed'):

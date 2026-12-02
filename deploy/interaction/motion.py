@@ -6,6 +6,17 @@ from grutopia_extension.interactive_navigation.body_geometry import BodyFootprin
 from grutopia_extension.interactive_navigation.go2_voronoi_navigation import body_motion_clear, body_translation_recovery_clear
 from grutopia_extension.interactive_navigation.go2_interaction_motion import MeasuredStopGate
 from grutopia_extension.interactive_navigation.go2_contact_turn import checked_contact_turn_command
+from .execution import FIELD_SIDESTEP_SECONDS, is_lateral_stride
+
+
+def field_sidestep_horizon(profile, command, limiter):
+    # Reserve one writer interval plus stopping space for the actual body.
+    # Raw odometry can see the gait start before the velocity filter does.
+    speed = np.linalg.norm(limiter.measured[:2])
+    if limiter.body_state is not None:
+        speed = max(speed, np.linalg.norm(limiter.body_state[1][:2]))
+    coast = profile.stopping_distance(speed, command_speed=speed)
+    return FIELD_SIDESTEP_SECONDS + coast / np.linalg.norm(command[:2])
 
 
 class SdkNavigationMotion:
@@ -34,7 +45,7 @@ class SdkNavigationMotion:
         return self.profile.translation_stop_seconds+speed/(2*acceleration)
 
     def checked_contact_command(self,request, position, heading, planner, boxes, limiter, now, target_position=None,
-                                *, linear_acceleration=None):
+                                *, linear_acceleration=None, field_sidestep=False):
         """Check both acceleration-limited requests and measured stopping motion.
 
         All boxes remain obstacles here: deliberate contact starts only after
@@ -47,6 +58,8 @@ class SdkNavigationMotion:
         measured = limiter.measured
         measured_horizon = profile.motion_horizon(measured)
         horizon = max(profile.motion_horizon(command, linear_acceleration=linear_acceleration), measured_horizon)
+        if field_sidestep and is_lateral_stride(command):
+            horizon = field_sidestep_horizon(profile, command, limiter)
         c, s = math.cos(heading), math.sin(heading)
         rotation = np.array([[c, -s], [s, c]])
         if target_position is not None:
@@ -152,20 +165,33 @@ class SdkSidestep:
         request = np.zeros(3)
         if not self.braking:
             limit = profile.lateral_mps if speed_limit is None else min(profile.lateral_mps, speed_limit)
-            speed = sidestep_speed(limit, limiter.linear_acceleration, distance)
+            # When the body is barely closing a lateral gap, request a full
+            # stride. The acceleration limiter and stopping sweep run below.
+            if abs(body_direction[1]) > abs(body_direction[0]) and toward < profile.min_translation_mps:
+                speed = limit
+            else:
+                speed = sidestep_speed(limit, limiter.linear_acceleration, distance)
             request[:2] = body_direction*speed
-        # Check the actual acceleration-limited twist and measured momentum
-        # over the full stopping sweep, including space beyond the target.
+        # Only pure lateral-dominant strides use the short writer lease.
         args = position, heading, planner, boxes, limiter, now
         check = planner.motion_backend.checked_contact_command
-        command, clear = check(request, *args, linear_acceleration=limiter.linear_acceleration)
+        options = dict(linear_acceleration=limiter.linear_acceleration, field_sidestep=True)
+        requested = request[:2].tolist()
+        command, clear = check(request, *args, **options)
         limited_by_sweep = not clear
         if not clear and not self.braking:
             holding = max(0., float(limiter.command[:2] @ body_direction))
-            request[:2] = body_direction * min(speed, holding)
-            command, clear = check(request, *args, linear_acceleration=limiter.linear_acceleration)
+            # Try a smaller increase within this tick's ramp before falling
+            # back to the previous speed. Each candidate gets its own sweep.
+            next_speed = min(speed, float(limiter.preview(request, now)[:2] @ body_direction))
+            holding = min(speed, holding)
+            for candidate in ((holding + next_speed) / 2, holding):
+                request[:2] = body_direction * max(0., candidate)
+                command, clear = check(request, *args, **options)
+                if clear:
+                    break
         if not clear:
-            command, _ = check(np.zeros(3), *args, linear_acceleration=limiter.linear_acceleration)
+            command, _ = check(np.zeros(3), *args, **options)
         arrived = False
         if self.braking and self.stopped(command, position, linear, angular, tilt, now):
             arrived = distance <= self.tolerance
@@ -174,6 +200,8 @@ class SdkSidestep:
             self.stop.reset()
         return command, arrived, dict(stage_error_m=distance, measured_closing_mps=toward,
                                       braking=self.braking, sweep_clear=clear, limited_by_sweep=limited_by_sweep,
+                                      requested_body_mps=requested,
+                                      field_sidestep=bool(is_lateral_stride(command)),
                                       applied_body_mps=command[:2].tolist(),
                                       stalled=self.stalled(now))
 

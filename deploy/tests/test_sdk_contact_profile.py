@@ -478,31 +478,45 @@ def test_first_push_moves_the_turn_away_from_a_blocked_front_corner():
     assert planner.turn_standoff(position, heading, plan, [box], 0., .16) is None
 
 
-@pytest.mark.parametrize('wall', [False, True])
-def test_field_sidestep_keeps_a_safe_speed_when_its_next_acceleration_is_blocked(wall):
+@pytest.mark.parametrize('wall_y', [.30, .45])
+def test_field_sidestep_reaches_sdk_while_reserving_room_for_measured_motion(wall_y, monkeypatch):
+    from deploy.interaction.execution import FIELD_SIDESTEP_SECONDS
+    from deploy.tests.test_contact_guard import run_worker
+    from deploy.tests.test_motion_protocol import ReplyPipe, protocol_client
+
     cfg = fixed_box_config()
     p = ContactProfile.from_dict(cfg['interaction']['contact_profile'])
     _, ctx = fixture()
     SdkNavigationMotion(p).bind(ctx.planner)
     ctx.boxes = []
-    if wall:
-        # The target at Y=.18 fits, but the body cannot sweep far beyond it.
-        row, _ = ctx.planner.cell((0., .49))
-        ctx.planner.free[row:, :] = False
+    row, _ = ctx.planner.cell((0., wall_y))
+    ctx.planner.free[row:, :] = False
     skill = create_push_skill(permission(), NS(box_id='B1', direction=(1., 0.), push_distance=.1),
                               (0., 0.), (1., 0.), p, upper_short_end=True)
     skill.state, skill.push_heading = 'align_lateral', 0.
     ctx.limiter.linear_acceleration = cfg['navigation']['linear_acceleration']
-    ctx.limiter.accept(np.zeros(3), 0.)
-    for i in range(1, 16):
-        ctx.now = i * .1
-        v, done = skill.backend.translate(skill, ctx, np.array([0., .18]), np.array([0., 1.]), p.lateral_mps, .03)
+    ctx.limiter.accept(np.zeros(3), 10.)
+    writer = protocol_client(ReplyPipe())
+    packets = [(10., dict(op='arm'))]
+    # The field run ended with a 15.4 cm error and zero measured closing speed.
+    for i in range(1, 18):
+        ctx.now = 10. + i * .1
+        v, done = skill.backend.translate(skill, ctx, np.array([0., .154]), np.array([0., 1.]), p.lateral_mps, .03)
         assert not done and skill.backend.motion_clear(skill, ctx, v, contact=False)
         ctx.limiter.accept(v, ctx.now)
-    if wall:
-        assert .10 < v[1] < p.lateral_mps
+        writer.submit(v, ctx.now, ctx.now + .35, field_sidestep=skill.backend.centering_detail['field_sidestep'])
+        packets.append((ctx.now, writer.pipe.sent[-1]))
+    _, moves = run_worker(monkeypatch, packets, worker_control=cfg['runtime']['control'])
+    peak = max(v[1] for _, v in moves)
+    if wall_y == .30:
+        assert peak < p.lateral_mps
     else:
-        assert v[1] == pytest.approx(.40)
+        assert peak == pytest.approx(.55)
+        # The same wall requires braking once odometry sees the body moving.
+        ctx.limiter.observe([0., .40, 0.], ctx.now, body_state=(ctx.position, [0., .40, 0.], [0., 0., 0.], 0.))
+        assert not skill.backend.motion_clear(skill, ctx, np.array([0., peak, 0.]), contact=False)
+    assert all(v[1] == 0. for t, v in moves if t >= ctx.now + FIELD_SIDESTEP_SECONDS)
+    assert any(t >= ctx.now + FIELD_SIDESTEP_SECONDS for t, _ in moves)
 
 
 def test_upper_face_uses_a_side_turn_when_the_center_is_only_clear_after_turning():

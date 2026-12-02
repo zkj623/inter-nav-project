@@ -775,8 +775,13 @@ def test_expired_identity_cannot_erase_overlapping_new_live_geometry():
     assert not engine.planner.free[vacated]
 
 
-def test_global_clearance_buffer_uses_release_recovery_before_task_decision():
-    engine = NavigationEngine(config(route_clearance=.4))
+@pytest.mark.parametrize('after_push', [False, True])
+def test_global_clearance_buffer_uses_release_recovery_before_task_decision(after_push, monkeypatch):
+    cfg = load()
+    engine = (NavigationEngine(dict(cfg['navigation'], route_clearance=.4), cfg['interaction'])
+              if after_push else NavigationEngine(config(route_clearance=.4)))
+    if after_push:
+        engine._include_map_bounds((-3., -3.), (3., 3.))
     layers = engine.layers
     rows, _ = np.indices(layers.observed.shape)
     wall = rows >= engine.planner.cell((0., .35))[0]
@@ -785,10 +790,16 @@ def test_global_clearance_buffer_uses_release_recovery_before_task_decision():
     layers.refresh_global()
     layers._bind_local()
     engine.set_goal((1.5, -.7, .4), 0.)
+    if after_push:
+        engine.stroke_dispatched = True
+        engine.trial_report = {'reason': 'timed_push_released'}
+        monkeypatch.setattr(engine, '_try_narrow_passage', lambda: pytest.fail('recovery must precede route search'))
     command = engine.update(observation(points=[]), 0.)
     assert engine.decision['kind'] == 'recover'
     assert engine.recovery_pending_settle
     assert engine.status == 'running' and np.isfinite(command).all()
+    if after_push:
+        assert any(e.get('event') == 'post_push_buffer_recovery' for e in engine.events)
 
 
 def test_rising_tilt_requests_zero_before_hard_failure_limit():

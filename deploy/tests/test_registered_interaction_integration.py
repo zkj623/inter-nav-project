@@ -727,6 +727,16 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
         offset = new_center - frame @ center
         timed_goal = tuple(new_center + turn @ (timed_goal - old_center))
     initial = center.copy()
+    window_only = face_mode == 'auto'
+    if window_only:
+        # A previously confirmed multi-scan box is the only source of its pose.
+        # All subsequent scans contain just floor returns.
+        world_xy = offset + frame @ center
+        memory.observe(dict(geometry_source='window_two_faces', frame='experiment',
+                            detections=[dict(object_id='box-1', track_id='box-1:1', valid=True,
+                                             captured_at=.1, expires_at=.45, center=[*world_xy, .15],
+                                             dimensions_m=[depth, width, .30],
+                                             long_axis_rad=np.arctan2(frame[1, 1], frame[0, 1]))]), .1)
     # The field failure started at the standing point, still 67° off the face.
     pose = np.array([center[0]-depth/2-.72 if from_memory else .05, -.59, .311])
     yaw = np.deg2rad(-67.) if from_memory else 0.
@@ -771,15 +781,14 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
             measured_center = center.copy()
             if near_aligned and not lid_only and i > 2:
                 measured_center[1] += .011 if i % 2 else -.011
-            if i <= 2:
+            if window_only or (from_memory and (i == 3 or engine.phase == 'box_turn'
+                                                or (engine.phase == 'box_confirm' and waiting_scans < 3))):
+                points = np.array([[1.9, -.9, .01], [1.9, -.8, .01], [1.9, -.7, .01]])
+                waiting_scans += int(engine.phase == 'box_confirm')
+            elif i <= 2:
                 # Initial survey from a second viewpoint before the navigation trial.
                 points = faces.copy()
                 points[:, :2] += measured_center
-            elif from_memory and (i == 3 or engine.phase == 'box_turn'
-                                  or (engine.phase == 'box_confirm' and waiting_scans < 3)):
-                points = np.array([[1.9, -.9, .01], [1.9, -.8, .01], [1.9, -.7, .01]])
-                if engine.phase == 'box_confirm':
-                    waiting_scans += 1
             elif initial_error_deg == 6.7 and engine.phase in ('timed_push', 'push_settle'):
                 # Valid ground rays without an identifiable box through the end of the stroke.
                 points = np.array([[1.9, -.9, .01], [1.9, -.8, .01], [1.9, -.7, .01]])
@@ -848,7 +857,7 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
                 assert engine.interaction_command['phase'] == 'timed_push'
                 np.testing.assert_allclose(velocity, [engine.skill.timed_push.approach_speed, 0., 0.])
             if early_contact_tick:
-                assert engine.layers.last_scan == engine.contact_collision.last_scan == i
+                assert engine.layers.last_scan < i and engine.contact_collision.last_scan < i
                 assert velocity[0] > 0. and engine.phase == 'timed_push'
             if engage_frame is not None and i == engage_frame[0] + 2:
                 assert velocity[0] > 0. and engine.stroke_dispatched
@@ -876,7 +885,8 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
                     if abs(velocity[1]) > .12:
                         assert abs(velocity[2]) < 1e-8
             if velocity is not None and not engine.execution.awaiting_stop and stop_at is None:
-                writer.submit(velocity, now, now+.25, interaction=engine.interaction_command)
+                writer.submit(velocity, now, now+.25, interaction=engine.interaction_command,
+                              field_sidestep=engine.field_sidestep)
             if (engine.interaction_command or {}).get('phase') in ('engage', 'push', 'timed_push') and velocity is not None:
                 contact_request |= velocity[0] > 0.
                 if contact_request and first_contact_error is None:
@@ -926,9 +936,13 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
             assert not engine.stroke_dispatched and engine.phase == 'decide'
         assert contact_request
         aligned = next(e for e in engine.events if e['event'] == 'box_face_aligned')
-        confirmed = next(e for e in engine.events if e['event'] == 'box_face_confirmed')
+        source_event = 'box_face_from_map' if auto else 'box_face_confirmed'
+        confirmed = next(e for e in engine.events if e.get('event') == source_event)
         assert abs(aligned['heading_error_rad']) < TRIAL_YAW_TOLERANCE
-        assert confirmed['scan_at'] > aligned['time_s']
+        if auto:
+            assert confirmed['box_observed_at'] <= aligned['time_s'] and engine.trial_report['interaction_source'] == 'registered_box_map'
+        else:
+            assert confirmed['scan_at'] > aligned['time_s']
         if timed:
             assert any(e.get('reason') == 'use_confirmed_face_stage' for e in engine.events)
             assert not any(e.get('to') == 'recover_preparation' for e in engine.events)
@@ -1032,22 +1046,21 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
         else:
             assert .10 <= peak_forward <= field['contact_profile']['push_max_mps']+1e-8
         if from_memory:
-            assert waiting_scans == 3
+            assert waiting_scans == (1 if auto else 3)
             if not timed:
                 assert saw_face_on_way
             if lid_only:
                 assert not turned
-                if auto:
-                    # The offset stance already hits the wide face.
-                    assert not centered_from_lid
-                else:
-                    assert centered_from_lid and peak_sidestep >= .29
-                    feet = [r['sidestep_feedback'] for r in reports if 'sidestep_feedback' in r]
-                    assert max(abs(row['sdk_velocity'][1]) for row in feet) >= .29
-                    assert all(row['foot_force'] == [22, 0, 0, 21] and len(row['foot_z_body_m']) == 4 for row in feet)
-                assert confirmed['scan_at'] > aligned['time_s']
+                assert centered_from_lid and peak_sidestep >= .29
+                feet = [r['sidestep_feedback'] for r in reports if 'sidestep_feedback' in r]
+                assert max(abs(row['sdk_velocity'][1]) for row in feet) >= .29
+                assert all(row['foot_force'] == [22, 0, 0, 21] and len(row['foot_z_body_m']) == 4 for row in feet)
                 assert np.rad2deg(abs(aligned['heading_error_rad'])) == pytest.approx(initial_error_deg, abs=.25)
-                assert engage_frame[3].top_returns(engage_frame[3].entries[pinned.box_id]['track']['scan_id'], engage_frame[1])
+                if window_only:
+                    assert engage_frame[3].permission(pinned.box_id, engage_frame[1]) is None
+                    assert confirmed['box_observed_at'] == engine.trial_report['box_observed_at'] == .1
+                elif not auto:
+                    assert engage_frame[3].top_returns(engage_frame[3].entries[pinned.box_id]['track']['scan_id'], engage_frame[1])
             elif near_aligned:
                 assert not turned
                 assert np.ptp(precontact_fits_y) > .018

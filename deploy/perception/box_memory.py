@@ -1,4 +1,4 @@
-"""Confirmed box locations in one experiment frame. Contact evidence lives in the scan provider."""
+"""Confirmed stationary box locations in one experiment frame, invalidated after a push."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,6 +9,7 @@ from threading import Lock
 import numpy as np
 
 from grutopia_extension.interactive_navigation.box_push_navigation import BoxState
+from grutopia_extension.interactive_navigation.interaction_catalog import InteractionPermission
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,11 @@ class BoxLocation:
     box: BoxState
     display: dict
     from_window: bool = False
+
+    def push_permission(self, reference, digest):
+        evidence = f'box_map:{self.box.id}:{self.captured_at}'
+        return InteractionPermission(self.box.id, 'box', 'push_aside', (evidence,), (), self.captured_at,
+                                     'registered_box_map', reference, digest)
 
 
 @dataclass(frozen=True)

@@ -137,11 +137,6 @@ class ContactCollisionChecker:
         z0, z1 = self.config.obstacle_height
         return (heights >= z0) & (heights <= z1)
 
-    def obstacles_beside_target(self, box):
-        hits = self.points[self._obstacle_band(self.points, self.ground_plane)]
-        target = self._surface_returns(hits, box, *self._geometry(box), measured_lid=self.top_returns.get(box.id))
-        return self.evidence.static_occupied | self._point_mask(hits[~target])
-
     def surface_cells(self, points, box, *, measured_lid=None, ground_plane=None):
         """Attribute obstacle-height hits to the box, retaining mixed cells."""
         dims, rot = self._geometry(box)

@@ -13,7 +13,8 @@ from grutopia_extension.interactive_navigation.go2_contact_turn import checked_c
 from grutopia_extension.interactive_navigation.go2_voronoi_navigation import body_motion_clear, body_translation_recovery_clear
 from .box_motion import ObservedBoxMotion
 from .collision import box_sweep_space
-from .motion import SdkYawServo, SdkHeadingTrim, SdkSidestep, sidestep_speed
+from .execution import is_lateral_stride
+from .motion import SdkYawServo, SdkHeadingTrim, SdkSidestep, field_sidestep_horizon, sidestep_speed
 
 
 def wrap(value):
@@ -23,7 +24,7 @@ def wrap(value):
 def create_push_skill(permission, plan, start, goal, profile, *, config=None, upper_short_end=False, timed_face_push=False):
     settings = replace(config or PushAsideConfig(), **profile.skill_overrides())
     from .first_push import (FirstPushSkill, TRIAL_YAW_TOLERANCE, SHORT_END_YAW_TOLERANCE,
-                             SHORT_END_SETTLED_YAW_TOLERANCE, SHORT_END_MAX_STANDOFF_M)
+                             SHORT_END_SETTLED_YAW_TOLERANCE, SHORT_END_MAX_STANDOFF_M, SHORT_END_LANDING_OFFSET_M)
     skill = PushAsideSkill
     timed_face_push = (timed_face_push or upper_short_end) and profile.mode == 'first_push'
     if profile.mode == 'first_push':
@@ -34,6 +35,7 @@ def create_push_skill(permission, plan, start, goal, profile, *, config=None, up
             settings = replace(settings, alignment_yaw_tolerance=SHORT_END_YAW_TOLERANCE,
                                yaw_tolerance=SHORT_END_SETTLED_YAW_TOLERANCE, alignment_tolerance=.03,
                                max_engage_standoff=SHORT_END_MAX_STANDOFF_M,
+                               preparation_face_offset_max=SHORT_END_LANDING_OFFSET_M, pushing_face_offset_max=.095,
                                contact_face_margin=.02, push_lateral_deadband=.03,
                                brake_before_push_target=False)
     backend = SdkPushBackend(profile, timed_face_push=timed_face_push)
@@ -56,13 +58,15 @@ class SdkPushBackend(PushAsideBackend):
         if permission.source == 'ground_truth_layout':
             raise ValueError('SDK contact cannot use simulated ground-truth permission')
         frames = permission.evidence_frames
-        if (permission.source != 'registered_box_lidar'
-                or not isinstance(permission.source_reference, str) or not permission.source_reference.strip()
+        mapped = (self.timed_face_push and permission.source == 'registered_box_map'
+                  and frames == (f'box_map:{permission.object_id}:{permission.issued_at}',))
+        scanned = (permission.source == 'registered_box_lidar' and len(set(frames)) >= 2
+                   and all(isinstance(frame, str) and frame.startswith('lidar:') for frame in frames))
+        if (not (mapped or scanned) or not isinstance(permission.source_reference, str) or not permission.source_reference.strip()
                 or not isinstance(permission.source_digest, str) or len(permission.source_digest) != 64
                 or any(c not in '0123456789abcdef' for c in permission.source_digest)
-                or len(set(frames)) < 2 or any(not isinstance(frame, str) or not frame.startswith('lidar:') for frame in frames)
                 or permission.classifier_models):
-            raise ValueError('Registered LiDAR permission requires fresh LiDAR provenance without fake visual evidence')
+            raise ValueError('LiDAR provenance must identify measured scans or a confirmed map location')
 
     def yaw_servo(self, tolerance):
         return SdkYawServo(tolerance, self.profile)
@@ -104,7 +108,7 @@ class SdkPushBackend(PushAsideBackend):
                 return False
             if self.timed_face_push:
                 from .first_push import face_dimensions, face_landing_limit, lower_head_reaches_face
-                limit = face_landing_limit(face_dimensions(ctx.box, skill.direction)[1])
+                limit = face_landing_limit(face_dimensions(ctx.box, skill.direction)[1], maximum)
                 return abs(landing) <= limit + 1e-9 and lower_head_reaches_face(ctx, skill.direction, forward)
             # At an oblique stand-off, a nose currently inside the side edges
             # may pass outside them by the time it reaches the measured face.
@@ -138,9 +142,11 @@ class SdkPushBackend(PushAsideBackend):
             # the face. Keep the progress timer across those transitions.
             if self.centering.stalled(ctx.now):
                 return 'lid_centering_no_progress'
-        elif self.centering is not None and skill.state not in ('settle_alignment', 'refine_heading'):
+        elif self.centering is not None:
             self.centering = None
-            self.centering_detail = {}
+        # A turn can enter align_lateral with a zero command. Only a translate()
+        # on this tick can attribute that command to a blocked side sweep.
+        self.centering_detail = {}
         if (skill.state in {'align_longitudinal', 'align_lateral'} and skill.progress_since is not None
                 and ctx.now-skill.progress_since >= self.profile.stall_seconds
                 and np.linalg.norm(np.asarray(ctx.position[:2])-skill.progress_mark) < .01):
@@ -155,7 +161,7 @@ class SdkPushBackend(PushAsideBackend):
         if (self.timed_face_push and skill.state == 'align_lateral' and self.centering_detail.get('limited_by_sweep')
                 and not self.centering_detail['braking']
                 and self.centering_detail['measured_closing_mps'] < self.profile.min_translation_mps
-                and np.linalg.norm(result.velocity[:2]) < self.profile.min_translation_mps):
+                and not np.any(result.velocity[:2])):
             return skill._fail(ctx, 'sdk_body_or_box_sweep_blocked')
         bounded = self.profile.limit(result.velocity)
         if self.profile.mode == 'first_push' and skill.contact_started is not None:
@@ -325,6 +331,9 @@ class SdkPushBackend(PushAsideBackend):
                                 and skill.state == 'align_lateral' else None)
         for velocity, acceleration in ((command, command_acceleration), (measured, None)):
             horizon=self.profile.motion_horizon(velocity, linear_acceleration=acceleration)
+            if (acceleration is not None and self.centering_detail.get('field_sidestep')
+                    and is_lateral_stride(velocity)):
+                horizon = field_sidestep_horizon(self.profile, velocity, ctx.limiter)
             safe=body_motion_clear(ctx.planner,boxes,ctx.position,ctx.heading,
                 velocity[0],velocity[2],horizon=horizon,lateral=velocity[1])
             if not safe and not contact and abs(velocity[2])<.10 and abs(command[2])<1e-8:

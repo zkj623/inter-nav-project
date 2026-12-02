@@ -108,6 +108,8 @@ def configure(config, payload, directory, *, registry_path=None):
                 raise ValueError('timed_push_speed_mps exceeds the fixed-face or navigation speed limits')
             result['timed_push_speed_mps'] = speed
             ids = [row['id'] for row in result['boxes'] if row['push_allowed']]
+            if ids:
+                control['field_sidestep_max_mps'] = profile.lateral_mps
             control['field_push_launch_speeds'] = dict.fromkeys(ids, min(speed, profile.push_max_mps))
             control['timed_push_speeds'] = dict.fromkeys(ids, speed)
     elif requested:

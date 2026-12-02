@@ -103,6 +103,31 @@ def test_controller_submits_original_source_expiry_and_execution_identity(run, m
     assert any(e['event'] == 'interaction_command' for e in run.session.items)
 
 
+def test_timed_push_uses_fresh_odometry_with_old_lidar_and_stops_on_stale_odometry(run, monkeypatch):
+    fixture = install_interaction(run, monkeypatch, phase='timed_push')
+    engine = fixture.engine
+    engine.phase = 'timed_push'
+
+    def update(snapshot, now):
+        engine.interaction_command = engine.execution.metadata(engine.phase, now, engine.execution.deadline)
+        engine.interaction_command['forward_duration_s'] = 2.
+        return np.array([.12, 0., 0.])
+
+    monkeypatch.setattr(run.tasks, 'update', update)
+    old_lidar = run.clock[0] - .60
+    for _ in range(2):
+        current = run.sample(.10, lidar_at=old_lidar)
+        assert run.controller.step(current, run.clock[0]) is None
+    assert len(fixture.packets) == 2
+    assert fixture.packets[-1]['expires_at'] == pytest.approx(current.pose_at + run.controller.control['command_ttl_s'])
+    assert fixture.packets[-1]['interaction']['source_expires_at'] == pytest.approx(
+        current.pose_at + run.controller.robot['max_data_age_s'])
+
+    stale = run.sample(.10, pose_at=run.clock[0] - .60, lidar_at=old_lidar)
+    assert 'odom observation stale' in run.controller.step(stale, run.clock[0])
+    assert run.tasks.state == 'paused' and len(fixture.packets) == 2
+
+
 def test_controller_drops_contact_command_if_computation_crosses_source_expiry(run, monkeypatch):
     fixture = install_interaction(run, monkeypatch, source_age=.20)
     original = run.tasks.update
@@ -159,13 +184,21 @@ def test_mid_skill_planning_hold_uses_new_segment_with_same_contact_deadline(run
     current = run.sample()
     run.controller.step(current, run.clock[0])
     first = fixture.packets[-1]['interaction']
-    run.controller._hold('control_budget')
+    run.controller._hold('global_route')
     token = run.controller.planning_hold['token']
     run.sample(.10)
     run.feedback('stopped', token)
     assert fixture.engine.execution.segment == 1
     assert fixture.engine.execution.deadline == first['deadline']
     assert fixture.engine.velocity_limits['max_vx'] == profile().max_forward_mps
+    prepare = run.tasks.prepare_for_motion
+
+    def prepare_with_live_lease(*args, **kwargs):
+        result = prepare(*args, **kwargs)
+        run.clock[0] += .12  # Slower than one tick, still within the 250 ms source lease.
+        return result
+
+    monkeypatch.setattr(run.tasks, 'prepare_for_motion', prepare_with_live_lease)
     for _ in range(3):
         current = run.sample()
         run.controller.step(current, run.clock[0])
@@ -180,7 +213,7 @@ def test_deadline_expired_while_planning_stopped_never_rearms(run, monkeypatch):
     fixture = install_interaction(run, monkeypatch, phase='engage')
     current = run.sample()
     run.controller.step(current, run.clock[0])
-    run.controller._hold('control_budget')
+    run.controller._hold('global_route')
     token = run.controller.planning_hold['token']
     run.sample(11.)
     run.feedback('stopped', token)
@@ -308,17 +341,16 @@ def test_async_refresh_that_overruns_previous_lease_is_discarded(run, monkeypatc
     assert run.controller.task_error == 'control_deadline_missed'
 
 
-def test_async_refresh_still_stops_before_a_known_slow_control_cycle(run, monkeypatch):
+def test_async_refresh_uses_the_remaining_valid_contact_interval(run, monkeypatch):
     fixture = install_interaction(run, monkeypatch, source_age=.25)
     current = run.sample(.1)
     current = replace(current, lidar_at=current.captured_at-.1)
     run.controller.step(current, run.clock[0])
-    run.controller.last_decision_cost = .04
     current = run.sample(.1)
     current = replace(current, lidar_at=current.captured_at-.1)
     run.controller.step(current, run.clock[0])
-    assert len(fixture.packets) == 1
-    assert run.controller.planning_hold['reason'] == 'control_budget'
+    assert len(fixture.packets) == 2 and run.controller.planning_hold is None
+    assert fixture.packets[-1]['expires_at'] > fixture.packets[0]['expires_at']
 
 
 @pytest.mark.parametrize('already_sent', [False, True])

@@ -216,10 +216,13 @@ def _worker(pipe, robot, control, sdk_factory=UnitreeSport, test_mode=False):
                             and (sdk.takeover or not sdk.healthy(now))):
                         guard.stop('remote_takeover' if sdk.takeover else 'robot_state_stale_or_unsafe')
                     accepted = guard.submit(packet['velocity'], packet['generated_at'], packet['expires_at'], now,
-                                            interaction=packet.get('interaction'))
+                                            interaction=packet.get('interaction'),
+                                            field_sidestep=packet.get('field_sidestep', False))
                     if packet.get('command_id') is not None:
                         state = getattr(sdk, 'state', None)
                         feedback = {}
+                        if accepted and guard.sidestep_until is not None:
+                            feedback['sidestep_until'] = min(guard.expires, guard.sidestep_until)
                         if last_sidestep is not None and state is not None:
                             feedback['sidestep_feedback'] = dict(
                                 move_at=last_sidestep[0], sdk_velocity=last_sidestep[1],
@@ -422,11 +425,12 @@ class MotionProcess:
             self.stop('arm_ack_timeout')
             return False
 
-    def submit(self, velocity, generated_at, expires_at, *, interaction=None):
+    def submit(self, velocity, generated_at, expires_at, *, interaction=None, field_sidestep=False):
         self._command_id += 1
         self.pipe.send({'op': 'velocity', 'velocity': list(velocity),
                         'generated_at': generated_at, 'expires_at': expires_at,
-                        'command_id': self._command_id, 'interaction': interaction})
+                        'command_id': self._command_id, 'interaction': interaction,
+                        'field_sidestep': field_sidestep})
         return self._command_id
 
     def stop(self, reason):

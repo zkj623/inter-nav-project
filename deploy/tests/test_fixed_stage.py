@@ -144,7 +144,8 @@ def test_lid_centering_tracks_net_motion_through_yaw_jitter(stepping):
         c, s = math.cos(ctx.heading), math.sin(ctx.heading)
         axes = np.array([[c, -s], [s, c]])
         if stepping:
-            grounded += .1 * axes @ (np.sign(cmd[:2])*np.maximum(np.abs(cmd[:2])-.25, 0.))
+            # Model a gait that only steps above the previous 0.40 m/s cap.
+            grounded += .1 * axes @ (np.sign(cmd[:2])*np.maximum(np.abs(cmd[:2])-.40, 0.))
         lean += .3 * (axes @ (.02*np.clip(cmd[:2]/.3, -1., 1.))-lean)
         pos = grounded+lean
         ctx.body_velocity[:2] = axes.T @ (pos-ctx.position[:2])/.1
@@ -204,9 +205,12 @@ def test_stationary_box_guidance_requires_independent_fits_before_replacing_stag
     assert key not in engine.guidance_poses
 
 
-def test_usable_pose_goes_straight_to_turn_and_blocked_stage_has_alternatives():
+@pytest.mark.parametrize('reason', ['box_face_turn_timeout', 'no_fresh_box_face_after_turn'])
+def test_usable_pose_goes_straight_to_turn_and_blocked_stage_has_alternatives(reason):
+    from deploy.app.config import ROOT, load
     from deploy.interaction.motion import SdkSidestep
-    cfg = fixed_box_config()
+    from deploy.tests.scene_fixtures import SURVEYED_ROOM
+    cfg = load(SURVEYED_ROOM, interaction_path=ROOT/'configs/interaction.yaml')
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     engine.set_goal((4., 0., .32), 0.)
     box = BoxState('box-1', (1.34, -.86), (.30, .80, .30), local_dimensions=(.30, .80, .30),
@@ -233,14 +237,38 @@ def test_usable_pose_goes_straight_to_turn_and_blocked_stage_has_alternatives():
     assert engine.phase == 'box_turn' and engine.stage_sidestep is None
     handoff = next(e for e in engine.events if e['event']=='box_turn_from_nearby_stage')
     assert handoff['stage_error_m'] > .29
-    # A different stop with a blocked turn must keep the chosen face, skip
-    # rejected positions and issue a reachable replacement before trying again.
-    engine._relocate_upper_stage('turn_blocked', np.zeros(3))
+    started = engine.box_turn_started
+    engine.phase = 'box_confirm'
+    if reason == 'box_face_turn_timeout':
+        # A settled scan wait must not consume the remaining turn budget.
+        engine.box_aligned_at, engine.now = started + 30., started + 41.
+        engine.box_heading_outside_since = engine.now - .5
+        engine._approach_box_face(None)
+        assert engine.phase == 'box_turn' and engine.now - engine.box_turn_started == pytest.approx(30.)
+        engine.now = engine.box_turn_started + 40.
+    else:
+        engine.heading = -math.pi/2
+        engine.box_aligned_at, engine.now = started, started + 20.
+    engine._approach_box_face(None)
+    assert engine.phase == 'box_stage_brake' and not engine.rejected_stages
+    assert engine.stage_retry_reason == reason and not engine.stroke_dispatched
+    for _ in range(10):
+        engine.now += .1
+        engine.limiter.observe(np.zeros(3), engine.now)
+        engine._approach_box_face(None)
+        if engine.phase == 'box_approach':
+            break
     assert engine.phase == 'box_approach' and engine.box_approach.direction == plan.direction
     assert engine.box_approach.initial_xy == plan.initial_xy
     stage = np.asarray(engine.box_approach.approach_xy)
     assert all(np.linalg.norm(stage-xy) > .08 for xy in engine.rejected_stages)
     assert engine.box_approach.approach_path
+    if reason == 'no_fresh_box_face_after_turn':
+        engine.phase, engine.box_aligned_at = 'box_confirm', engine.now
+        engine.now += 20.
+        engine._approach_box_face(None)
+        assert engine.phase == 'decide' and not engine.stroke_dispatched
+        assert engine.rejected_push_faces[box.id] == [plan.direction]
 
 
 def test_stopped_short_end_uses_measured_face_even_when_approach_grid_is_occupied():
@@ -308,9 +336,68 @@ def test_lid_sidestep_without_progress_holds_its_station_until_a_new_lid():
     assert all(e.get('event') != 'box_stage_reposition' for e in engine.events)
 
 
+@pytest.mark.parametrize('can_step', [True, False])
+def test_mapped_landing_10cm_gets_a_local_correction_before_changing_station(can_step, monkeypatch):
+    from types import SimpleNamespace
+    from deploy.app.config import load
+    from deploy.tests.test_sdk_contact_profile import permission
+
+    cfg = load()
+    engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
+    engine.set_goal((4., 0., .32), 0.)
+    engine._include_map_bounds((-2., -2.), (4., 2.))
+    engine.layers.observed[:] = engine.layers.global_observed[:] = True
+    engine.layers._bind_local()
+    dims = (.80, .30, .30)
+    box = BoxState('box-1', (1.10, 0.), dims, local_dimensions=dims,
+                   orientation=(1., 0., 0., 0.), center_z=.15)
+    plan = PushPlan(box.id, box.xy, (1.4, 0.), (1., 0.), (0., 0.), (), .30, 0.)
+    engine.task_start = (0., 0.)
+    engine.layers.decision = {'kind': 'push'}
+    engine.layers.current_boxes = [box]
+    engine.layers.detected_boxes[box.id] = box
+    engine.full_motion_feedback = True
+    engine.heading = math.radians(-6.)
+    engine.orientation = (math.cos(engine.heading/2), 0., 0., math.sin(engine.heading/2))
+    engine.position = np.array([0., .103 - .70*math.tan(engine.heading), .32])
+    engine.linear = engine.angular = np.zeros(3)
+    engine.tilt = 0.
+    monkeypatch.setattr(engine, '_stationary_box', lambda key: SimpleNamespace(box=box, captured_at=0.))
+    engine.phase = 'box_confirm'
+    engine._start_push_skill(plan, permission(object_id=box.id), None, box=box)
+    skill = engine.skill
+    skill.state, skill.started, skill.state_since = 'recheck_lid', 0., 0.
+    skill.initial_box = np.array(box.xy)
+    peak = 0.
+    for i in range(1, 101):
+        engine.now = i * .10
+        velocity = engine._skill_step(None)
+        if engine.phase != 'skill':
+            break
+        assert engine.skill is skill and not engine.rejected_stages
+        peak = max(peak, -velocity[1])
+        # A command below the gait deadband can lean the robot without stepping.
+        step_speed = max(0., -velocity[1]-.25) if can_step else 0.
+        engine.position[1] -= step_speed * .10
+        engine.linear = np.array([0., -step_speed, 0.])
+        engine.limiter.observe([*engine.linear[:2], 0.], engine.now)
+    attempts = [e for e in engine.events if e.get('reason') == 'correct_stopped_landing']
+    assert len(attempts) == 1 and peak >= .29
+    outside = [e for e in engine.events if e.get('event') == 'box_landing_outside_face']
+    assert outside[0]['will_recenter'] and outside[0]['landing_offset_m'] == pytest.approx(.103)
+    if can_step:
+        assert engine.phase == 'timed_push' and velocity[0] > 0.
+        accepted = next(e for e in engine.events if e.get('to') == 'engage')
+        assert abs(accepted['landing_offset_m']) <= skill.config.alignment_tolerance
+    else:
+        assert engine.phase == 'box_stage_brake' and not engine.execution.active
+        assert engine.stage_retry_reason == 'confirmed_landing_outside_face'
+        assert not outside[-1]['will_recenter']
+
+
 @pytest.mark.parametrize('landing,z,blocked,heading_deg,ready', [
-    (.0965, .3696, None, -6., True), (-.12, .3455, None, -6., True), (.12, .3455, None, -6., True),
-    (.121, .3455, None, -6., False), (-.15, .3455, None, -6., False), (0., .3455, None, 8., False),
+    (.0965, .3696, None, -6., False), (-.08, .3455, None, -6., True), (.08, .3455, None, -6., True),
+    (.081, .3455, None, -6., False), (-.15, .3455, None, -6., False), (0., .3455, None, 8., False),
     (.04, .40, None, -6., False), (.07, .3455, 'scan', -6., True), (.07, .3455, 'map', -6., True),
 ])
 def test_blocked_sidestep_hands_a_confirmed_short_face_to_the_timed_controller(landing, z, blocked, heading_deg, ready, monkeypatch):
@@ -373,7 +460,8 @@ def test_blocked_sidestep_hands_a_confirmed_short_face_to_the_timed_controller(l
     assert skill.contact_started == ctx.now
 
 
-def test_sweep_limited_lateral_command_from_field_run_stops_for_lid_recheck():
+def test_sweep_limited_lateral_ramp_and_reentry_after_heading_refinement():
+    from deploy.interaction.motion import SdkNavigationMotion
     from deploy.interaction.profile import ContactProfile
     from deploy.interaction.skill_backend import create_push_skill
     from deploy.tests.test_sdk_contact_profile import fixture, permission
@@ -381,9 +469,22 @@ def test_sweep_limited_lateral_command_from_field_run_stops_for_lid_recheck():
     cfg = fixed_box_config()
     profile = ContactProfile.from_dict(cfg['interaction']['contact_profile'])
     base, ctx = fixture()
+    SdkNavigationMotion(profile).bind(ctx.planner)
+    ctx.position[0] = -.5
     skill = create_push_skill(permission(), base.plan, (0., 0.), (1., 0.), profile, upper_short_end=True)
     skill.state = 'align_lateral'
     skill.backend.centering_detail = dict(limited_by_sweep=True, braking=False, measured_closing_mps=0.)
+    # A safe first increment is below the nominal walking speed.
     command = skill.backend.after_step(skill, ctx, skill._output((-.00046, .04811, 0.)))
+    assert command.state == 'align_lateral' and command.velocity[1] > 0.
+    command = skill.backend.after_step(skill, ctx, skill._output((0., 0., 0.)))
     assert command.state == 'recheck_lid' and not any(command.velocity)
     assert command.events[-1]['reason'] == 'sdk_body_or_box_sweep_blocked'
+    assert command.events[-1]['sidestep']['limited_by_sweep']
+    # The heading controller's transition tick requests zero. It has not run
+    # the side sweep yet and cannot reject the next lateral attempt.
+    skill.state = 'refine_heading'
+    assert skill.backend.before_step(skill, ctx) is None
+    skill.state = 'align_lateral'
+    command = skill.backend.after_step(skill, ctx, skill._output((0., 0., 0.)))
+    assert command.state == 'align_lateral'

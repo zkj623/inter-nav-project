@@ -103,7 +103,7 @@ def test_rejected_command_ack_pauses_before_following_state_event(run):
 
 
 @pytest.mark.parametrize('lateral', [0., .13])
-def test_face_preparation_uses_new_odometry_and_stops_before_overrun(run, monkeypatch, lateral):
+def test_face_preparation_renews_from_new_odometry_until_actual_expiry(run, monkeypatch, lateral):
     engine, ctl = run.tasks.engine, run.controller
     engine.auto_face, engine.phase = True, 'skill'
     scan = run.clock[0] - .20
@@ -116,11 +116,10 @@ def test_face_preparation_uses_new_odometry_and_stops_before_overrun(run, monkey
     assert expiry == scan_expiry if lateral else expiry > scan_expiry
     ctl.step(sample, run.clock[0])
     assert len(run.motion.commands) == 1
-    ctl.last_decision_cost = .08
     current = run.sample(expiry-run.clock[0]-.09)
     ctl.step(current, run.clock[0])
-    assert ctl.planning_hold['reason'] == 'control_budget'
-    assert run.motion.state == 'stopping' and len(run.motion.commands) == 1
+    assert ctl.planning_hold is None and run.motion.state == 'active'
+    assert len(run.motion.commands) == 2 and run.motion.commands[-1][2] > expiry
 
 
 def test_already_expired_lease_remains_a_fault_not_a_planning_hold(run):

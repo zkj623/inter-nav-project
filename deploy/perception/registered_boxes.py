@@ -284,6 +284,11 @@ class RegisteredBoxEvidence:
                      'expires_at': self.expires_at(key)} for key, entry in self.entries.items()}
 
 
+def registry_digest(boxes, reference):
+    payload = {'boxes': sorted(boxes, key=lambda row: row['id']), 'registry_reference': reference}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
 class RegisteredBoxPerception:
     source = 'registered_box_lidar'
 
@@ -296,9 +301,7 @@ class RegisteredBoxPerception:
         self.geometry_verified = self.config['geometry_verified']
         self.registry = {row['id']: row for row in self.config['boxes']}
         self.source_reference = self.config['registry_reference']
-        payload = {'boxes': sorted(self.config['boxes'], key=lambda row: row['id']),
-                   'registry_reference': self.source_reference}
-        self.source_digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        self.source_digest = registry_digest(self.config['boxes'], self.source_reference)
         self.jobs, self.results = queue.Queue(maxsize=1), queue.Queue(maxsize=1)
         self.closed = threading.Event()
         self.generation = 0

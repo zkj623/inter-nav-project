@@ -46,7 +46,7 @@ class RecordedInteractionHandoff:
         # Do not call active Tasks.update here: it would advance the completed
         # skill's next navigation decision before recorded stopping evidence.
         tasks.observe_only(snapshot, now)
-        if not self._recorded_stop(snapshot, now):
+        if not self._recorded_stop(snapshot, now, pose_only=tasks.engine.phase == 'post_push_reobserve'):
             return None, None
         facts = self.diagnostic()
         tasks.engine.interaction_stopped()
@@ -56,7 +56,7 @@ class RecordedInteractionHandoff:
                       'recorded_at': float(now), 'evidence_source': 'recorded_body_motion',
                       'sent_to_robot': False}
 
-    def _recorded_stop(self, snapshot, now):
+    def _recorded_stop(self, snapshot, now, *, pose_only):
         observation = snapshot.observation
         linear = np.asarray(observation.get('body_linear_velocity', ()), dtype=float)
         angular = np.asarray(observation.get('body_angular_velocity', ()), dtype=float)
@@ -65,11 +65,10 @@ class RecordedInteractionHandoff:
             self.stationary_since = self.last_pose_at = None
             self.reason = 'complete_recorded_body_motion_missing'
             return False
-        pose_at, lidar_at = float(snapshot.pose_at), float(snapshot.lidar_at)
-        if (not all(math.isfinite(v) for v in (pose_at, lidar_at, now))
-                or min(pose_at, lidar_at) <= self.requested_at
-                or not pose_at <= now < pose_at+self.max_feedback_gap_s
-                or not lidar_at <= now < lidar_at+self.max_feedback_gap_s):
+        pose_at = float(snapshot.pose_at)
+        feedback = (pose_at,) if pose_only else (pose_at, float(snapshot.lidar_at))
+        if not math.isfinite(now) or not all(
+                self.requested_at < stamp <= now < stamp+self.max_feedback_gap_s for stamp in feedback):
             self.stationary_since = self.last_pose_at = None
             self.reason = 'awaiting_fresh_recorded_motion'
             return False

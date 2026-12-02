@@ -96,6 +96,30 @@ def count_calls(monkeypatch, owner, name, clock=None, delay=0.):
     return calls
 
 
+@pytest.mark.parametrize('elapsed', [False, True])
+def test_mapped_box_alignment_uses_the_available_control_interval(run, monkeypatch, elapsed):
+    from deploy.tests.test_motion_protocol import ReplyPipe, protocol_client
+
+    writer = protocol_client(ReplyPipe())
+    monkeypatch.setattr(run.motion, 'submit', writer.submit)
+    engine = run.tasks.engine
+    engine.auto_face, engine.phase = True, 'skill'
+    engine.skill = SimpleNamespace(state='align_lateral', mapped_box_at=run.clock[0]-6.)
+    engine.field_sidestep = True
+    engine.events.clear()
+    current = run.sample(.1, lidar_at=run.clock[0]-.12)
+    run.controller.last_expires_at = run.clock[0] + (-.001 if elapsed else .01)
+    monkeypatch.setattr(run.tasks, 'update', lambda snapshot, now: (0., .20, 0.))
+    run.controller.step(current, run.clock[0])
+    assert run.controller.planning_hold is None
+    if elapsed:
+        assert run.controller.task_error == 'control_deadline_missed' and not writer.pipe.sent
+    else:
+        packet, = writer.pipe.sent
+        assert packet['field_sidestep'] and packet['velocity'] == [0., .20, 0.]
+        assert run.controller.last_expires_at > current.lidar_at + run.controller.robot['max_data_age_s']
+
+
 def prepare_hold(run):
     token = run.hold()
     run.sample(.1)

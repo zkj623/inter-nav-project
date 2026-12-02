@@ -2,6 +2,7 @@
 import math
 import numpy as np
 from .contact_guard import ContactGuard
+from deploy.interaction.execution import FIELD_SIDESTEP_SECONDS, is_lateral_stride
 
 
 def checked_velocity(command, config):
@@ -47,11 +48,13 @@ class CommandGuard:
         self.contact = ContactGuard(config)
         self.launched_segment = None
         self.forward_started_at = None
+        self.sidestep_until = None
 
     def arm(self, now, duration_s=None):
         self.contact.arm()
         self.launched_segment = None
         self.forward_started_at = None
+        self.sidestep_until = None
         self.armed = True
         self.reason = 'active'
         self.expires = now + self.config['command_ttl_s']
@@ -77,7 +80,7 @@ class CommandGuard:
             self.stop('command_timeout')
         return self.armed
 
-    def submit(self, command, generated_at, expires_at, now, interaction=None):
+    def submit(self, command, generated_at, expires_at, now, interaction=None, *, field_sidestep=False):
         if not self.armed:
             return False
         if not all(math.isfinite(v) for v in (generated_at, expires_at, now)):
@@ -102,6 +105,15 @@ class CommandGuard:
         except ValueError:
             self.stop('invalid_command')
             return False
+        if field_sidestep:
+            cap = self.config.get('field_sidestep_max_mps')
+            if cap is None or interaction is not None or not is_lateral_stride(self.velocity):
+                self.stop('invalid_field_sidestep')
+                return False
+            self.velocity = checked_velocity(self.velocity, dict(self.config['contact_limits'], max_vy=cap))
+        elif self.sidestep_until is not None:
+            self.output.fill(0.)
+        self.sidestep_until = generated_at + FIELD_SIDESTEP_SECONDS if field_sidestep else None
         if self.contact.active is not None and self.contact.active['phase'] == 'timed_push':
             if self.launched_segment == self.contact.active['id'] and self.forward_started_at is None:
                 self.stop('timed_push_after_forward_motion')
@@ -125,6 +137,17 @@ class CommandGuard:
         dt = min(max(now-self.last_time, 0), .1)
         effective = self.contact.effective_config()
         delta = np.array([effective['acceleration']]*2+[effective['angular_acceleration']])*dt
+        if self.sidestep_until is not None:
+            # Release this short stride before the following SDK tick would
+            # cross its deadline. A fresh checked direction can renew it.
+            if now + 1 / self.config['poll_hz'] >= self.sidestep_until:
+                self.output.fill(0.)
+            else:
+                # The planner already slew-limited and swept this exact ray.
+                # Re-ramping every short stride can keep the gait below lift-off.
+                self.output[:] = self.velocity
+            self.last_time = now
+            return self.output.copy()
         contact = self.contact.active
         if contact is not None and contact.get('forward_duration_s') is not None:
             if contact['phase'] == 'push_settle' or (contact['phase'] == 'timed_push'
