@@ -13,9 +13,9 @@ def _read_sensors(channel, stop, config):
         channel.send(('ready', (source.config, source.timebase)))
         seen = None
         while not stop.is_set():
-            seen = source.wait_frame(seen, .1)
+            seen = source.wait_frame(seen, .1, include_pose=True)
             if not stop.is_set():
-                snapshot = source.latest()
+                snapshot = source.latest(prefer_odometry=True)
                 channel.send(('scan', (snapshot, source.last_error)))
     except Exception as exc:
         if not stop.is_set():

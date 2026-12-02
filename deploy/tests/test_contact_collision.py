@@ -118,12 +118,17 @@ def test_aligned_field_push_runs_until_sdk_timer_expires(motion, face_mode):
         engine.position[:2] = push.origin + forward * push.forward
         return engine._timed_push_step()
 
-    duration = push.approach_seconds + push.stroke_seconds
-    np.testing.assert_allclose(step(push.approach_seconds-.01, 0.), [.35, 0., 0.])
-    travel = 0. if motion == 'slip' else push.gap + push.distance + .01
-    velocity = step(push.approach_seconds+.01, travel)
+    initial_duration = push.duration
+    face_elapsed = push.approach_seconds + .30
+    np.testing.assert_allclose(step(face_elapsed-.01, 0.), [.35, 0., 0.])
+    assert push.face_reached_at is None
+    velocity = step(face_elapsed, push.gap + .001)
     assert velocity[0] > 0. and not any(velocity[1:])
-    assert push.stroke_announced and engine.interaction_command['forward_duration_s'] == duration
+    assert push.face_reached_at == pytest.approx(push.sdk_started_at + face_elapsed)
+    duration = engine.interaction_command['forward_duration_s']
+    assert duration == pytest.approx(face_elapsed + push.stroke_seconds)
+    assert duration < initial_duration
+    travel = push.gap + (.001 if motion == 'slip' else push.distance + .01)
     assert step(duration-.005, travel)[0] > 0.
     np.testing.assert_allclose(step(duration+.001, travel), 0.)
     assert engine.phase == 'push_settle'
@@ -461,7 +466,8 @@ def test_auto_push_preflight_applies_field_line_to_robot_at_end_of_stroke(depth,
         assert not engine.execution.active and engine.events[-1]['reason'] == 'robot_push_outside_world_boundary'
 
 
-def test_committed_stroke_ignores_clouds_until_the_sdk_timer_expires(monkeypatch):
+@pytest.mark.parametrize('reaches_face', [True, False])
+def test_field_push_waits_for_the_odometry_gap_and_ignores_clouds(monkeypatch, reaches_face):
     from deploy.app.config import load
     from deploy.interaction.skill_backend import create_push_skill
     from deploy.tests.test_sdk_contact_profile import permission
@@ -472,10 +478,10 @@ def test_committed_stroke_ignores_clouds_until_the_sdk_timer_expires(monkeypatch
     engine.layers.observed[:] = engine.layers.global_observed[:] = True
     engine.layers._bind_local()
     dims = (.80, .30, .30)
-    # Run a381e87f selected 30 cm at 12 cm/s and stopped 0.76 s into its approach.
-    center_x = .5155669537657944 + engine.contact_profile.nose_offset_m + dims[0]/2
+    # Run c7f57eec stopped after 3.26 s with 18 cm of travel and a 40.2 cm gap.
+    center_x = .402 + engine.contact_profile.nose_offset_m + dims[0]/2
     box = BoxState('box-1', (center_x, 0.), dims, local_dimensions=dims, orientation=(1., 0., 0., 0.), center_z=.15)
-    plan = SimpleNamespace(box_id=box.id, direction=(1., 0.), push_distance=.30, timed_speed_mps=.12)
+    plan = SimpleNamespace(box_id=box.id, direction=(1., 0.), push_distance=.25, timed_speed_mps=.20)
     engine.skill = create_push_skill(permission(object_id=box.id), plan, (0., 0.), (4., 0.),
                                      engine.contact_profile, timed_face_push=True)
     engine.skill.contact_started = engine.now = 10.
@@ -491,9 +497,11 @@ def test_committed_stroke_ignores_clouds_until_the_sdk_timer_expires(monkeypatch
     engine.contact_collision.points = np.array(cloud_points)
     velocity = engine._start_timed_push(ctx)
     push = engine.skill.timed_push
-    np.testing.assert_allclose(velocity, [push.approach_speed, 0., 0.])
+    np.testing.assert_allclose(velocity, [.35, 0., 0.])
     assert push.distance == plan.push_distance and push.speed == plan.timed_speed_mps
-    assert push.duration == pytest.approx(6.79639, abs=.00001)
+    assert engine.interaction_command['limits']['max_vx'] == .35
+    assert push.approach_timeout == pytest.approx(8.04)
+    assert push.stroke_seconds == pytest.approx(1.25)
     engine.push_speed_sent(box.id, interaction_id=engine.interaction_command['id'], worker_at=engine.now)
 
     def unexpected_mapping(*args, **kwargs):
@@ -501,14 +509,30 @@ def test_committed_stroke_ignores_clouds_until_the_sdk_timer_expires(monkeypatch
 
     monkeypatch.setattr(engine.layers, 'update', unexpected_mapping)
     monkeypatch.setattr(engine.contact_collision, 'update', unexpected_mapping)
-    for step, (elapsed, points) in enumerate(((.76, cloud_points), (push.duration - .001, [])), 1):
+    def step(i, elapsed, travel, points=()):
         now = push.sdk_started_at + elapsed
-        obs = observation(step=step, position=engine.position.copy(), points=points)
+        position = np.r_[push.origin + travel * push.forward, .3696]
+        obs = observation(step=i, position=position, points=points)
         obs['lidar_captured_at'] = now - .60
-        np.testing.assert_allclose(engine.update(obs, now), [.12, 0., 0.])
-    now = push.sdk_started_at + push.duration + .001
-    np.testing.assert_array_equal(engine.update(obs, now), np.zeros(3))
-    assert engine.phase == 'push_settle'
+        return engine.update(obs, now)
+
+    np.testing.assert_allclose(step(1, 2.01, .14, cloud_points), [.35, 0., 0.])
+    np.testing.assert_allclose(step(2, 3.26, .18), [.35, 0., 0.])
+    assert push.face_reached_at is None
+    if reaches_face:
+        np.testing.assert_allclose(step(3, 7.50, .403, cloud_points), [.20, 0., 0.])
+        assert push.face_reached_at == pytest.approx(push.sdk_started_at + 7.50)
+        assert engine.interaction_command['forward_duration_s'] == pytest.approx(8.75)
+        assert engine.interaction_command['limits']['max_vx'] == .20
+        np.testing.assert_allclose(step(4, 8.74, .50), [.20, 0., 0.])
+        np.testing.assert_array_equal(step(5, 8.76, .50, cloud_points), np.zeros(3))
+        assert engine.phase == 'push_settle'
+    else:
+        assert step(3, 8.05, .18, cloud_points) is None
+        assert engine.result['reason'] == 'push_aside:timed_push_gap_not_reached'
+        assert push.face_reached_at is None
+        timeout, = [event for event in engine.events if event['event'] == 'timed_push_approach_timeout']
+        assert timeout['forward_travel_m'] == pytest.approx(.18)
 
 
 def test_retreat_uses_translation_stopping_response(monkeypatch):

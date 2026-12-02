@@ -190,6 +190,7 @@ class Tasks:
             if self.last_lidar == observation['sensors']['lidar'].get('physics_step'):
                 self.last_mapping_at = snapshot.lidar_at
         if (advance and self.state == 'active' and self.engine.status != 'failed'
+                and not self.engine.box_sidestep_control
                 and self.engine.phase not in TIMED_PUSH_PHASES and self.engine.phase != 'post_push_reobserve'):
             with self._measure('goal_check_s'):
                 self.check_navigation_goal(self.engine.goal)

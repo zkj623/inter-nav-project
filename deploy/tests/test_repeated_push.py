@@ -109,14 +109,14 @@ def test_pushes_only_as_needed_to_reach_original_goal(traction, expected_strokes
                     strokes.append(lease)
                     stroke_center = center.copy()
                     engine.push_speed_sent('box-1', interaction_id=lease, worker_at=now)
-                if interrupt and len(strokes) == 2 and push.stroke_announced:
+                if interrupt and len(strokes) == 2 and push.face_reached_at is not None:
                     # Explicit operator interruption: model a confirmed stationary
                     # robot before issuing resume. The interrupted lease must retire.
                     tasks.pause()
                     paused_at = now
                     velocity = np.zeros(3)
                     continue
-                if len(strokes) == 1 and push.stroke_announced:
+                if len(strokes) == 1 and push.face_reached_at is not None:
                     # Limited traction during the first stroke, measured by odometry.
                     velocity = velocity * traction
             pose[:2] += .12 * (axes @ velocity[:2])

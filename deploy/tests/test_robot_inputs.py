@@ -223,6 +223,15 @@ def test_mid360_pairs_registered_points_world_velocity_and_raw_imu():
     source._pose(pose)
     assert source.wait_frame(stamp, 0) == stamp
     assert source.latest().pose_at == packet.pose_at
+    assert source.wait_frame(None, 0., include_pose=True) == (stamp, stamp)
+    imu.header.stamp = pose.header.stamp
+    source._imu(imu)
+    assert source.wait_frame((stamp, stamp), 0., include_pose=True) == (stamp, pose.header.stamp)
+    odom_update = source.latest(prefer_odometry=True)
+    assert odom_update.pose_at > packet.pose_at and odom_update.lidar_at == packet.lidar_at
+    np.testing.assert_array_equal(odom_update.observation['sensors']['lidar']['position'], lidar['position'])
+    pose.header.stamp += 100_000_000
+    source._pose(pose)
     scan.header.stamp = pose.header.stamp
     source._lidar(scan)
     assert source.wait_frame(stamp, 0) == pose.header.stamp

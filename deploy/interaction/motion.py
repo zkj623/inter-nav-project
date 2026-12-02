@@ -3,7 +3,8 @@ import math
 import logging
 import numpy as np
 from grutopia_extension.interactive_navigation.body_geometry import BodyFootprint
-from grutopia_extension.interactive_navigation.go2_voronoi_navigation import body_motion_clear, body_translation_recovery_clear
+from grutopia_extension.interactive_navigation.go2_voronoi_navigation import (
+    BodySweepMap, body_motion_clear, body_translation_recovery_clear)
 from grutopia_extension.interactive_navigation.go2_interaction_motion import MeasuredStopGate
 from grutopia_extension.interactive_navigation.go2_contact_turn import checked_contact_turn_command
 from .execution import FIELD_SIDESTEP_SECONDS, is_lateral_stride
@@ -45,7 +46,7 @@ class SdkNavigationMotion:
         return self.profile.translation_stop_seconds+speed/(2*acceleration)
 
     def checked_contact_command(self,request, position, heading, planner, boxes, limiter, now, target_position=None,
-                                *, linear_acceleration=None, field_sidestep=False):
+                                *, linear_acceleration=None, field_sidestep=False, sweep=None, direct=False):
         """Check both acceleration-limited requests and measured stopping motion.
 
         All boxes remain obstacles here: deliberate contact starts only after
@@ -53,7 +54,7 @@ class SdkNavigationMotion:
         """
         profile=self.profile
         request=profile.limit(request)
-        command = limiter.preview(request, now)
+        command = request if direct else limiter.preview(request, now)
         command=profile.limit(command)
         measured = limiter.measured
         measured_horizon = profile.motion_horizon(measured)
@@ -79,19 +80,20 @@ class SdkNavigationMotion:
                     if abs(command[2])*finite<=.10:horizon=min(horizon,finite)
                 # Actual stopping motion remains independently checked below.
         safe = body_motion_clear(planner, boxes, position, heading,
-            command[0], command[2], horizon=horizon, lateral=command[1])
+            command[0], command[2], horizon=horizon, lateral=command[1], sweep=sweep)
         # Staging may start in a mild existing overlap; allow only withdrawal.
         if not safe and abs(command[2]) < 1e-8:
             target = np.asarray(position[:2]) + rotation @ command[:2] * horizon
             safe = body_translation_recovery_clear(planner, boxes, position, heading,
-                target, require_clear_end=False)
+                target, require_clear_end=False, sweep=sweep)
         moving = np.linalg.norm(measured[:2]) > .06 or abs(measured[2]) > .10
         if moving:
             momentum_safe = body_motion_clear(planner, boxes, position, heading,
-                measured[0], measured[2], horizon=measured_horizon, lateral=measured[1])
+                measured[0], measured[2], horizon=measured_horizon, lateral=measured[1], sweep=sweep)
             if not momentum_safe and abs(command[2]) < 1e-8 and abs(measured[2]) < .1:
                 momentum_safe = body_translation_recovery_clear(planner, boxes, position, heading,
-                    np.asarray(position[:2]) + rotation @ measured[:2] * measured_horizon, require_clear_end=False)
+                    np.asarray(position[:2]) + rotation @ measured[:2] * measured_horizon, require_clear_end=False,
+                    sweep=sweep)
             safe = safe and momentum_safe
         return command if safe else np.zeros(3), bool(safe)
 
@@ -131,6 +133,7 @@ class SdkSidestep:
         self.stop_probe_rejected = False
         self.progress_at = None
         self.progress_error = math.inf
+        self.sweep = None
 
     def stalled(self, now):
         # At walking distance a lean never beats the previous best. Near
@@ -152,7 +155,11 @@ class SdkSidestep:
         c, s = math.cos(heading), math.sin(heading)
         body_direction = np.array([c*delta[0] + s*delta[1], -s*delta[0] + c*delta[1]]) / max(distance, 1e-9)
         toward = max(0., float(linear[:2] @ body_direction))
-        coast = toward*profile.translation_stop_seconds + toward**2 / (2*limiter.linear_acceleration)
+        # A first-stance lean can spike raw odometry before the feet translate.
+        # Filtered closing speed sets target braking. Clearance still checks
+        # the raw measured speed and reserves its stopping distance.
+        closing = max(0., float(limiter.measured[:2] @ body_direction))
+        coast = closing*profile.translation_stop_seconds + closing**2 / (2*limiter.linear_acceleration)
         # Aim at the station while moving. Entering the settled acceptance
         # band on a transient lean must not immediately end a stride.
         if self.progress_at is None or self.progress_error - distance >= min(profile.stop_margin_m, self.tolerance)/2:
@@ -175,11 +182,26 @@ class SdkSidestep:
         # Only pure lateral-dominant strides use the short writer lease.
         args = position, heading, planner, boxes, limiter, now
         check = planner.motion_backend.checked_contact_command
-        options = dict(linear_acceleration=limiter.linear_acceleration, field_sidestep=True)
+        self.sweep = BodySweepMap(planner, boxes)
+        options = dict(linear_acceleration=limiter.linear_acceleration, field_sidestep=True, sweep=self.sweep)
         requested = request[:2].tolist()
-        command, clear = check(request, *args, **options)
+        launch = (not self.braking and distance > self.tolerance and is_lateral_stride(request)
+                  and np.linalg.norm(limiter.command[:2]) < .03 and toward < profile.min_translation_mps)
+        if launch:
+            # Give the gait a real starting stride. Check the exact faster
+            # command and the measured stopping motion before releasing it.
+            for lateral_speed in (.45, .35):
+                launch_speed = min(speed, lateral_speed / abs(body_direction[1]))
+                command, clear = check(np.r_[body_direction * launch_speed, 0.], *args, **options, direct=True)
+                if clear:
+                    break
+        else:
+            # The writer can release a lateral stride at once. Holding its
+            # residual command during planner slew can carry the gait past
+            # the target even though the measured stopping sweep is clear.
+            command, clear = check(request, *args, **options, direct=self.braking)
         limited_by_sweep = not clear
-        if not clear and not self.braking:
+        if not clear and not self.braking and not launch:
             holding = max(0., float(limiter.command[:2] @ body_direction))
             # Try a smaller increase within this tick's ramp before falling
             # back to the previous speed. Each candidate gets its own sweep.
@@ -191,15 +213,18 @@ class SdkSidestep:
                 if clear:
                     break
         if not clear:
-            command, _ = check(np.zeros(3), *args, **options)
+            command, _ = check(np.zeros(3), *args, **options, direct=self.braking)
         arrived = False
-        if self.braking and self.stopped(command, position, linear, angular, tilt, now):
+        brake_requested = self.braking
+        settled = self.braking and self.stopped(command, position, linear, angular, tilt, now)
+        if settled:
             arrived = distance <= self.tolerance
             self.stop_probe_rejected = not arrived
             self.braking = False
             self.stop.reset()
         return command, arrived, dict(stage_error_m=distance, measured_closing_mps=toward,
-                                      braking=self.braking, sweep_clear=clear, limited_by_sweep=limited_by_sweep,
+                                      braking=brake_requested, settled=settled,
+                                      sweep_clear=clear, limited_by_sweep=limited_by_sweep,
                                       requested_body_mps=requested,
                                       field_sidestep=bool(is_lateral_stride(command)),
                                       applied_body_mps=command[:2].tolist(),

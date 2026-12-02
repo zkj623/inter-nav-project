@@ -19,7 +19,7 @@ from deploy.app.narrow_passage import PassageGrid, angle_error, find_passage
 from deploy.perception.box_memory import BoxGuidancePose, BoxMapMemory
 from deploy.perception.local_ground import LocalGround
 from deploy.robot.safety import checked_velocity
-from deploy.interaction.execution import InteractionExecution, TIMED_PUSH_PHASES
+from deploy.interaction.execution import InteractionExecution, TIMED_PUSH_APPROACH_MAX_MPS, TIMED_PUSH_PHASES
 from deploy.interaction.exploration import ExplorationPushRoutes
 from deploy.interaction.collision import ContactCollisionChecker
 from deploy.interaction.box_motion import ObservedBoxMotion
@@ -37,7 +37,7 @@ from grutopia_extension.interactive_navigation.box_push_navigation import BoxDec
 
 from grutopia_extension.interactive_navigation.mapping import AStarMapPlanner, MappingConfig, OccupancyGridMap
 from grutopia_extension.interactive_navigation.online_navigation_map import OnlineNavigationMap
-from grutopia_extension.interactive_navigation.online_lidar_evidence import online_lidar_masks
+from grutopia_extension.interactive_navigation.online_lidar_evidence import height_above_ground, online_lidar_masks
 from grutopia_extension.interactive_navigation.online_navigation_decision import OnlineGoalSelector
 from grutopia_extension.interactive_navigation.side_push_navigation import SidePushPlanner
 from grutopia_extension.interactive_navigation.go2_voronoi_navigation import (
@@ -452,6 +452,11 @@ class NavigationEngine:
                 and self.phase in ('box_approach', 'box_stage_brake', 'box_stage_translate', 'box_turn', 'box_confirm', 'skill'))
 
     @property
+    def box_sidestep_control(self):
+        return self.preparing_box_push and (self.phase == 'box_stage_translate' or (
+            self.phase == 'skill' and self.skill is not None and self.skill.state == 'align_lateral'))
+
+    @property
     def aligning_mapped_box(self):
         return (self.auto_face and self.phase == 'skill' and self.skill is not None
                 and not self.execution.active and self.skill.mapped_box_at is not None
@@ -583,6 +588,8 @@ class NavigationEngine:
         self._restore_navigation_motion()
         self.execution.reset()
         self.field_sidestep = False
+        self._sidestep_planner = None
+        self._sidestep_scan = None
         self.boundary_speed_limited = False
         self.waiting_for_field_scan = False
         self.interaction_command = None
@@ -707,7 +714,51 @@ class NavigationEngine:
             self.routes._cache.clear()
             self.narrow_attempt = self._failed_push_probe = None
 
-    def observe(self, observation, now, boxes=(), recognition=None):
+    def _update_sidestep_view(self, observation):
+        """Check fresh nearby hits against known floor while holding the global map fixed."""
+        lidar = observation.get('sensors', {}).get('lidar', {})
+        scan = lidar.get('physics_step')
+        view = self._sidestep_planner
+        if view is not None and scan is not None and self._sidestep_scan == scan:
+            return
+        planner = self.planner
+        size = math.ceil(2. / planner.resolution)
+        row, col = planner.cell(self.position[:2])
+        rows = slice(max(0, row-size), min(planner.free.shape[0], row+size+1))
+        cols = slice(max(0, col-size), min(planner.free.shape[1], col+size+1))
+        view = copy(planner)
+        view.limits = [[planner.limits[i][0]+edge*planner.resolution for edge in (sl.start, sl.stop)]
+                       for i, sl in enumerate((cols, rows))]
+        view.free = planner.free[rows, cols].copy()
+        view.clip_sweep_boxes = True
+        view.measured_box_cells = {key: (xy, mask[rows, cols]) for key, (xy, mask) in
+                                   getattr(planner, 'measured_box_cells', {}).items()}
+        points = np.asarray(lidar.get('pointcloud', ()))
+        if points.size:
+            if points.ndim != 2 or points.shape[1] != 3 or not np.isfinite(points).all():
+                raise ValueError('LiDAR requires finite measured N x 3 points')
+            points = navigation_lidar(lidar, points, self.layers.config.point_height, None).measured_returns(self.position)
+            low, high = self.layers.config.obstacle_height
+            heights = height_above_ground(points, self.layers.local_ground.plane)
+            origin = lidar.get('position', self.position)
+            beyond_sensor = np.linalg.norm(points - origin, axis=1) >= lidar.get('min_range', .25)
+            xy = points[(heights >= low) & (heights <= high) & beyond_sensor, :2]
+            cells = np.floor((xy - [axis[0] for axis in view.limits]) / planner.resolution).astype(int)
+            x, y = cells.T
+            valid = (x >= 0) & (x < view.free.shape[1]) & (y >= 0) & (y < view.free.shape[0])
+            hits = np.zeros_like(view.free)
+            hits[y[valid], x[valid]] = True
+            forward = np.array([math.cos(self.heading), math.sin(self.heading)])
+            geometry = view.body_geometry
+            center = self.position[:2] + (geometry.x_min + geometry.x_max) / 2 * forward
+            footprint = replace(self.layers.robot_footprint_box(forward), xy=tuple(center), yaw=math.degrees(self.heading))
+            # Remove returns inside the body. Keep newly measured wall cells
+            # just outside the footprint, where they can affect this stride.
+            hits &= ~view.box_mask(footprint)
+            view.free &= ~hits
+        self._sidestep_planner, self._sidestep_scan = view, scan
+
+    def observe(self, observation, now, boxes=(), recognition=None, *, sidestep_only=False):
         """Update mapping and measured feedback without advancing a task."""
         self.now = float(now)
         self.observation = observation
@@ -737,6 +788,10 @@ class NavigationEngine:
         self.planner.robot_heading = self.heading
         if self.phase in TIMED_PUSH_PHASES:
             return self.layers
+        if sidestep_only and self.layers.has_mapped_floor:
+            self._update_sidestep_view(observation)
+            return self.layers
+        self._sidestep_planner, self._sidestep_scan = None, None
         if self.phase == 'post_push_reobserve':
             scan_at = observation.get('lidar_captured_at')
             if self.execution.awaiting_stop or scan_at is None or not scan_at > self.layers.map_invalidated_at:
@@ -1027,7 +1082,7 @@ class NavigationEngine:
 
     def _brake(self):
         command, _ = checked_contact_turn_command(
-            [0., 0., 0.], self.position, self.heading, self.planner,
+            [0., 0., 0.], self.position, self.heading, self._sidestep_planner or self.planner,
             self.layers.current_boxes, self.limiter, self.now)
         return self._output(command)
 
@@ -1329,7 +1384,7 @@ class NavigationEngine:
         return .20 <= gap <= SHORT_END_MAX_STANDOFF_M and abs(landing) <= limit + 1e-9
 
     def _walk_fixed_stage(self, stage, heading):
-        if self.phase == 'box_stage_translate' and self._stage_faces_box():
+        if self.phase == 'box_stage_translate' and stage.progress_at is None and self._stage_faces_box():
             self.phase = 'box_stage_brake'
             stage.stop.reset()
         if self.phase == 'box_stage_brake':
@@ -1363,7 +1418,8 @@ class NavigationEngine:
             stage.stop.reset()
             self.layers.decision.update(skill_state=self.phase)
             return self._brake()
-        command, arrived, detail = stage.move(self.position, self.heading, self.planner, self.layers.current_boxes,
+        command, arrived, detail = stage.move(self.position, self.heading, self._sidestep_planner or self.planner,
+            self.layers.current_boxes,
             self.limiter, self.now, self.linear, self.angular, self.tilt)
         self.layers.decision.update(stage_tracking=detail)
         if (detail['limited_by_sweep'] and not detail['braking']
@@ -1584,8 +1640,10 @@ class NavigationEngine:
             self.limiter.linear_acceleration = (self.config['linear_acceleration']
                 if self.skill.state == 'align_lateral' else self.contact_profile.linear_acceleration_mps2)
         preparing = self.first_push and self.skill.contact_started is None
-        location = self._stationary_box(object_id) if preparing else None
-        permission = None if location is not None else self._skill_permission(recognition)
+        alignment_box = self.skill.alignment_box if self.timed_face_push else None
+        location = self._stationary_box(object_id) if preparing and alignment_box is None else None
+        mapped_box = alignment_box if location is None else location.box
+        permission = None if mapped_box is not None else self._skill_permission(recognition)
         if permission is None and not preparing:
             if self.first_push and self.execution.active:
                 # A zero request may use the unexpired old lease, never extend it.
@@ -1597,21 +1655,23 @@ class NavigationEngine:
                 self.skill.stop_trial(self.now, self.position, 'waiting_for_new_face_scan')
                 return self._stop_first_push()
             return self._finish(False, 'push_aside:live_geometry_or_recognition_lost')
-        target = location.box if location is not None else (
+        target = mapped_box if mapped_box is not None else (
             self.current_proposals[object_id] if permission else self.layers.detected_boxes.get(object_id))
         if target is None:
             return self._finish(False, 'push_aside:box_location_unavailable')
         current_boxes = [target if box.id == object_id else box for box in self.layers.current_boxes]
         source = recognition.snapshot(self.now).get(object_id, {}) if permission else {}
-        if self.timed_face_push:
+        if self.timed_face_push and alignment_box is None:
             self.skill.mapped_box_at = location.captured_at if location is not None else None
+        box_observed_at = (self.skill.mapped_box_at if self.timed_face_push and mapped_box is not None
+                           else source.get('latest_at'))
         context = SkillContext(
             self.now, self.position, self.heading, self.linear, float(self.angular[2]), self.tilt,
             self.tilt < 30. and self.position[2] >= float(self.config.get('fall_height', .16)),
-            target, current_boxes, self.planner, self.layers, self.limiter, self.sub_reached,
+            target, current_boxes, self._sidestep_planner or self.planner, self.layers, self.limiter, self.sub_reached,
             body_angular_velocity=self.angular, orientation=self.orientation, policy_command=None,
             contact_motion_check=self._check_contact_motion if self.contact_profile is not None else None,
-            box_observed_at=location.captured_at if location is not None else source.get('latest_at'),
+            box_observed_at=box_observed_at,
             box_top_observed=source.get('observed_top', False),
             box_observation_id=permission.evidence_frames[-1] if permission and permission.evidence_frames else None,
             map_observed_at=self.map_observed_at, map_observation_id=self.map_observation_id)
@@ -1621,7 +1681,7 @@ class NavigationEngine:
             self.skill.guidance_box = guide.recent(self.now) if guide is not None and permission else None
         command = self.skill.step(context)
         if self.first_push and self.skill.contact_started is not None and not self.execution.active:
-            if (permission is None and location is None) or self.stroke_dispatched:
+            if (permission is None and mapped_box is None) or self.stroke_dispatched:
                 return self._finish(False, 'push_aside:first_push_requires_current_face')
             if self.timed_face_push and command.state == 'engage' and command.status == 'running':
                 # Both settled-face paths hand off before the generic contact controller requests motion.
@@ -1676,6 +1736,9 @@ class NavigationEngine:
             velocity, self.sub_reached, failed = self._subnavigation(command.navigation_goal)
             return self._finish(False, 'push_aside:'+failed) if failed else velocity
         self._reset_subnavigation()
+        if (preparing and self.timed_face_push and self.skill.backend.centering_detail.get('braking')
+                and not any(command.velocity)):
+            return self._output(np.zeros(3))
         action = checked_skill_action(command, context, forward_stop_feedback=False,
                                       recovery_from_contact=self.skill.recovery_from_contact)
         self.field_sidestep = (preparing and self.timed_face_push
@@ -1707,24 +1770,26 @@ class NavigationEngine:
         if not math.isfinite(gap) or not 0. <= gap <= skill.config.max_engage_standoff:
             return self._reject_push_face('invalid_timed_push_gap')
         profile = self.contact_profile
-        speed = min(self.interaction.get('timed_push_speed_mps') or skill.config.push_max_speed,
-                    self.config['max_forward_speed'])
+        max_speed = min(self.interaction.get('timed_push_speed_mps') or skill.config.push_max_speed,
+                        self.config['max_forward_speed'])
+        approach_speed = min(max_speed, TIMED_PUSH_APPROACH_MAX_MPS)
         distance = skill.plan.push_distance
-        if self.auto_face:
-            speed = min(speed, getattr(skill.plan, 'timed_speed_mps', None) or speed)
-        push = TimedFacePush(context.box, self.position[:2].copy(), gap, distance, speed, self.now, forward)
-        if push.duration > profile.max_contact_seconds:
+        planned_speed = getattr(skill.plan, 'timed_speed_mps', None) if self.auto_face else None
+        speed = min(max_speed, planned_speed or max_speed)
+        push = TimedFacePush(context.box, self.position[:2].copy(), gap, distance, speed, approach_speed,
+                             self.now, forward, max_duration=profile.max_contact_seconds)
+        if push.stroke_seconds > profile.max_contact_seconds or (gap > 0. and push.approach_timeout <= 0.):
             return self._reject_push_face('timed_push_duration_exceeds_limit')
         if self.auto_face and self.world_boundary is not None:
             if not self.world_boundary.contains_motion(self.position[:2], self.heading, (1., 0., 0.),
                                                        gap + push.maximum_box_travel, self.body_corners):
                 # Older plans have a distance only. In a fenced experiment
                 # avoid the extra travel of a faster stroke on its fixed timer.
-                if (getattr(skill.plan, 'timed_speed_mps', None) is not None or not
+                if (planned_speed is not None or not
                         self.world_boundary.contains_motion(self.position[:2], self.heading, (1., 0., 0.),
                                                             gap + distance, self.body_corners)):
                     return self._reject_push_face('robot_push_outside_world_boundary')
-                push.speed = push.approach_speed
+                push.speed = approach_speed
         elif self.world_boundary is not None:
             box = RegisteredFacePlanner.oriented_box(push.box)
             end = np.asarray(box.xy) + forward * push.maximum_box_travel
@@ -1751,29 +1816,39 @@ class NavigationEngine:
         if self.phase == 'timed_push' and push.sdk_started_at is not None:
             elapsed = self.now - push.sdk_started_at
             travel = float((self.position[:2] - push.origin) @ push.forward)
-            if elapsed >= push.duration:
+            if push.face_reached_at is None:
+                if push.gap == 0. or (travel >= push.gap and elapsed <= push.approach_timeout):
+                    push.face_reached_at = push.sdk_started_at if push.gap == 0. else self.now
+                    self.events.append(dict(event='timed_push_stroke_started', time_s=self.now,
+                                            forward_travel_m=travel, nose_gap_m=push.gap,
+                                            stroke_seconds=push.stroke_seconds))
+                elif elapsed >= push.approach_timeout:
+                    self.events.append(dict(event='timed_push_approach_timeout', time_s=self.now,
+                                            forward_travel_m=travel, nose_gap_m=push.gap,
+                                            approach_timeout_s=push.approach_timeout))
+                    return self._finish(False, 'push_aside:timed_push_gap_not_reached')
+            if push.face_reached_at is not None and elapsed >= push.duration:
                 self.phase = 'push_settle'
                 self.push_stop = MeasuredStopGate(self.contact_profile.settle_seconds)
                 self.events.append(dict(event='timed_push_elapsed', time_s=self.now, duration_s=elapsed,
                                         forward_travel_m=travel, reason='stroke_timer'))
-            elif elapsed >= push.approach_seconds:
+            elif push.face_reached_at is not None:
                 # Reserve a continuous forward request through the end of the
                 # timer. A slow loaded gait can use the full stroke speed.
                 cruise = min(push.speed, self.contact_profile.max_forward_mps)
                 remaining = push.gap + push.distance - travel
                 extra = max(0., remaining - cruise * (push.duration - elapsed))
                 forward_speed = min(push.speed, cruise + extra * self.config['tick_hz'])
-                if not push.stroke_announced:
-                    push.stroke_announced = True
-                    self.events.append(dict(event='timed_push_stroke_started', time_s=self.now,
-                                            forward_travel_m=travel, stroke_seconds=push.stroke_seconds))
         self.layers.decision.update(skill_state=self.phase, execution_state=self.phase)
         # Keep the speed and stroke chosen by the planner. Source freshness and
         # the independent writer deadline still apply to each command.
         self.interaction_command = self.execution.metadata(self.phase, self.now, self.execution.deadline)
         if self.phase == 'timed_push':
             self.interaction_command['forward_duration_s'] = push.duration
-            self.interaction_command['limits']['max_vx'] = push.speed
+            # The SDK lease can tighten its cap during a stroke. Reserve both
+            # speeds initially, then cap the output at the planned stroke speed.
+            self.interaction_command['limits']['max_vx'] = (
+                max(push.approach_speed, push.speed) if push.face_reached_at is None else push.speed)
             return self._output_within_boundary(np.array([forward_speed, 0., 0.]))
         if not np.any(self.limiter.command) and self.push_stop.update(
                 self.position, self.linear, self.angular, self.tilt, self.now):
@@ -2313,7 +2388,7 @@ class NavigationEngine:
 
     def update(self, observation, now, boxes=(), recognition=None):
         self.field_sidestep = False
-        self.observe(observation, now, boxes, recognition)
+        self.observe(observation, now, boxes, recognition, sidestep_only=self.box_sidestep_control)
         if self.phase in TIMED_PUSH_PHASES:
             if self.tilt >= 30. or self.position[2] < float(self.config.get('fall_height', .16)):
                 return self._finish(False, 'robot_unstable')

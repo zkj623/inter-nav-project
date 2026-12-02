@@ -228,6 +228,7 @@ class RosSensors:
             pose = (seq, received, p, q)
             self.registered_poses.append((pose, linear))
             self._match_scan()
+            self.frame_ready.notify_all()
 
     def _imu(self, message):
         seq, _ = self._stamp(message)
@@ -243,6 +244,10 @@ class RosSensors:
             if self.imu_samples and seq <= self.imu_samples[-1][0]:
                 raise ValueError('Non-increasing MID-360S IMU timestamp')
             self.imu_samples.append((seq, angular, accel))
+            pose_stamps = (self.registered_poses[-1][0][0] if self.registered_poses else -1,
+                           self.matched_scan[0][0] if self.matched_scan else -1)
+            if any(abs(stamp - seq) <= self.imu_tolerance_ns for stamp in pose_stamps):
+                self.frame_ready.notify_all()
 
     def _check_registered_frame(self, message):
         if message.header.frame_id != self.config['map_frame']:
@@ -279,11 +284,29 @@ class RosSensors:
             if stamp <= pose[0]:
                 self.registered_scans.popleft()
 
-    def wait_frame(self, seen, timeout):
-        """Block until a paired scan has a different source stamp, or the timeout elapses."""
+    def _has_gyro(self, stamp):
+        return any(abs(imu[0] - stamp) <= self.imu_tolerance_ns for imu in reversed(self.imu_samples))
+
+    def _newer_pose(self, scan_stamp):
+        if self.registered_poses:
+            pose, linear = self.registered_poses[-1]
+            if pose[0] > scan_stamp and self._has_gyro(pose[0]):
+                return pose, linear
+        return None
+
+    def wait_frame(self, seen, timeout, *, include_pose=False):
+        """Wake for a new paired scan or, when requested, usable newer odometry."""
         with self.frame_ready:
             def frame_id():
-                return self.matched_scan[0][0] if self.matched_scan else None
+                if self.matched_scan is None:
+                    return None
+                scan_stamp = self.matched_scan[0][0]
+                if not include_pose:
+                    return scan_stamp
+                newer = self._newer_pose(scan_stamp) if self.config['ground_z'] is not None else None
+                if newer is not None:
+                    return scan_stamp, newer[0][0]
+                return (scan_stamp, scan_stamp) if self._has_gyro(scan_stamp) else seen
             self.frame_ready.wait_for(lambda: frame_id() != seen, timeout=max(0., timeout))
             return frame_id()
 
@@ -305,7 +328,7 @@ class RosSensors:
                 np.concatenate([s[2] for s in samples]), np.median([s[1] for s in samples], axis=0))
             samples.clear()
 
-    def latest(self):
+    def latest(self, *, prefer_odometry=False):
         if self.continuity.fault:
             raise ValueError(self.continuity.fault)
         with self.lock:
@@ -324,11 +347,10 @@ class RosSensors:
             # Retain the points and origin at the paired scan pose. During a
             # cloud gap the latest measured odometry and its gyro can still
             # supply body feedback for a route on the existing map.
-            if self.registered_poses and self.last_delivered_scan == scan_pose[0]:
-                newer, newer_linear = self.registered_poses[-1]
-                if newer[0] > seq and any(abs(v[0]-newer[0]) <= self.imu_tolerance_ns for v in self.imu_samples):
-                    seq, pose_at, p, q = newer
-                    linear = newer_linear
+            if (prefer_odometry and self.config['ground_z'] is not None) or self.last_delivered_scan == scan_pose[0]:
+                newer = self._newer_pose(seq)
+                if newer is not None:
+                    (seq, pose_at, p, q), linear = newer
             imu = min(self.imu_samples, key=lambda v: abs(v[0]-seq), default=None)
             if imu is None or abs(imu[0]-seq) > self.imu_tolerance_ns:
                 self.last_error = 'Waiting for MID-360S IMU at odometry time'

@@ -330,7 +330,9 @@ def run_live(args, config):
                 controller.fresh_cycle_required = False
                 controller.last_control_lidar_at = snapshot.lidar_at
                 controller.last_control_pose_at = snapshot.pose_at
-                observations.wait_next(snapshot, period, distinct_lidar=pace_on_lidar and not tasks.engine.pose_paced_control)
+                observations.wait_next(snapshot, period,
+                                       distinct_lidar=pace_on_lidar and not tasks.engine.pose_paced_control,
+                                       distinct_pose=pace_on_lidar and tasks.engine.pose_paced_control)
                 continue
             observation_error = observation_error or step_error
             current_error = observations.last_error or observation_error
@@ -354,7 +356,8 @@ def run_live(args, config):
             if controller.last_expires_at is not None:
                 timeout = min(period, max(0., controller.last_expires_at - time.monotonic()))
             if pace_on_lidar and motion and motion.state == 'active':
-                observations.wait_next(snapshot, timeout, distinct_lidar=not tasks.engine.pose_paced_control)
+                observations.wait_next(snapshot, timeout, distinct_lidar=not tasks.engine.pose_paced_control,
+                                       distinct_pose=tasks.engine.pose_paced_control)
             else:
                 observations.wait_next(snapshot, timeout, not_before=decision_due)
     except Exception as exc:

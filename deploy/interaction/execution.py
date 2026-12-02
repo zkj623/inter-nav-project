@@ -4,6 +4,7 @@ from uuid import uuid4
 
 
 TIMED_PUSH_PHASES = frozenset({'timed_push', 'push_settle'})
+TIMED_PUSH_APPROACH_MAX_MPS = .35
 # Maximum lifetime of one pre-contact lateral stride. The independent SDK
 # writer releases it unless another checked stride arrives.
 FIELD_SIDESTEP_SECONDS = .16

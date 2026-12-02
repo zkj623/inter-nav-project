@@ -49,6 +49,7 @@ def display_points(voxel_map, limit=12000):
 class SceneCapture:
     def __init__(self):
         self.trajectory = deque(maxlen=4000)
+        self.map_snapshot = None
 
     def capture(self, snapshot, tasks):
         position = snapshot.observation['position'].copy()
@@ -79,19 +80,24 @@ class SceneCapture:
         detail = decision.get('explanation', decision) if isinstance(decision, dict) else {}
         frontier = (detail or {}).get('frontier_goal')
         skill = engine.skill
-        result.update(config=asdict(layers.config), revision=layers.local_revision,
-                      global_revision=layers.global_revision, topology_revision=None,
-                      observed=layers.observed.copy(), occupied=layers.local_occupied.copy(),
-                      inflated=engine.planner.blocked(layers.current_boxes).copy(),
-                      log_odds=layers.evidence.log_odds.copy(),
-                      static=layers.static_occupied.copy(), tracked=layers.tracked_occupied.copy(),
-                      global_observed=layers.global_observed.copy(),
-                      global_occupied=layers.global_occupied.copy(),
-                      stable=layers.stable_obstacles.copy(),
-                      local_dynamic=layers.local_dynamic.copy(),
-                      global_tracked=layers.global_tracked.copy(),
-                      recently_vacated=(layers.now-layers.vacated_time < 3.).copy(),
-                      map_time_s=layers.now, local_radius=layers.local_radius,
+        if not getattr(engine, 'box_sidestep_control', False):
+            self.map_snapshot = dict(config=asdict(layers.config), revision=layers.local_revision,
+                global_revision=layers.global_revision, topology_revision=None,
+                observed=layers.observed.copy(), occupied=layers.local_occupied.copy(),
+                inflated=engine.planner.blocked(layers.current_boxes).copy(),
+                log_odds=layers.evidence.log_odds.copy(),
+                static=layers.static_occupied.copy(), tracked=layers.tracked_occupied.copy(),
+                global_observed=layers.global_observed.copy(),
+                global_occupied=layers.global_occupied.copy(),
+                stable=layers.stable_obstacles.copy(),
+                local_dynamic=layers.local_dynamic.copy(),
+                global_tracked=layers.global_tracked.copy(),
+                recently_vacated=(layers.now-layers.vacated_time < 3.).copy())
+        if self.map_snapshot is None:
+            result.update(ready=False, reason='等待横移结束后发布地图')
+            return result
+        result.update(self.map_snapshot)
+        result.update(map_time_s=layers.now, local_radius=layers.local_radius,
                       local_period=layers.local_period, global_period=layers.global_period,
                       navigation_half_width=getattr(engine.planner, 'navigation_half_width', .22),
                       interaction_enabled=bool(getattr(engine, 'config', {}).get('interaction_enabled', False)),

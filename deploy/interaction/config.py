@@ -4,6 +4,7 @@ from pathlib import Path
 import math
 import yaml
 
+from deploy.interaction.execution import TIMED_PUSH_APPROACH_MAX_MPS
 from deploy.interaction.profile import ContactProfile
 from deploy.robot.world_boundary import WorldBoundary
 
@@ -110,7 +111,7 @@ def configure(config, payload, directory, *, registry_path=None):
             ids = [row['id'] for row in result['boxes'] if row['push_allowed']]
             if ids:
                 control['field_sidestep_max_mps'] = profile.lateral_mps
-            control['field_push_launch_speeds'] = dict.fromkeys(ids, min(speed, profile.push_max_mps))
+            control['field_push_launch_speeds'] = dict.fromkeys(ids, min(speed, TIMED_PUSH_APPROACH_MAX_MPS))
             control['timed_push_speeds'] = dict.fromkeys(ids, speed)
     elif requested:
         raise ValueError('Interaction requires a measured SDK contact_profile in interaction.yaml')

@@ -624,13 +624,31 @@ def _recovery_translation_samples(position,delta,limits,resolution):
     return sorted(samples.items())
 
 
-def body_translation_recovery_clear(planner,boxes,position,heading,target,require_clear_end=True):
+class BodySweepMap:
+    """Reuse one occupancy snapshot and its lazy distance field for a control decision."""
+
+    def __init__(self, planner, boxes):
+        self.raw = planner.free.copy()
+        self.penetration = None
+        for box in boxes:
+            mask = planner.box_mask(box)
+            if mask is None:
+                self.raw = None
+                break
+            self.raw &= ~mask
+
+    def distance(self, resolution):
+        if self.penetration is None:
+            self.penetration = distance_transform_edt(~self.raw) * resolution
+        return self.penetration
+
+
+def body_translation_recovery_clear(planner, boxes, position, heading, target, require_clear_end=True, *, sweep=None):
     """Allow existing mild overlap to decrease, never a deeper/new body collision."""
-    raw=planner.free.copy()
-    for box in boxes:
-        mask=planner.box_mask(box)
-        if mask is None:return False
-        raw &= ~mask
+    sweep = BodySweepMap(planner, boxes) if sweep is None else sweep
+    raw = sweep.raw
+    if raw is None or (getattr(planner, 'clip_sweep_boxes', False) and not raw.any()):
+        return False
     xx,yy=navigation_footprint_samples(planner);c,s=math.cos(heading),math.sin(heading)
     dx=np.rint((c*xx-s*yy)/planner.resolution).astype(int)
     dy=np.rint((s*xx+c*yy)/planner.resolution).astype(int)
@@ -651,7 +669,7 @@ def body_translation_recovery_clear(planner,boxes,position,heading,target,requir
             first=last=0
             continue
         if penetration is None:
-            penetration=distance_transform_edt(~raw)*planner.resolution
+            penetration=sweep.distance(planner.resolution)
         depth=penetration[rows,cols]
         if first is None:
             first=overlap
@@ -732,15 +750,13 @@ def _body_samples_clear(planner,raw,positions,angles,xx,yy):
     return bool(raw[rows,cols].all())
 
 
-def body_motion_clear(planner,boxes,position,heading,forward,rotation,horizon=.25,lateral=0.,*,margin=0.):
+def body_motion_clear(planner,boxes,position,heading,forward,rotation,horizon=.25,lateral=0.,*,margin=0.,sweep=None):
     """Check the body over the next coupled forward/yaw movement, not a full
     future turn about a stationary center. Pose spacing is below one map cell.
     """
-    raw=planner.free.copy()
-    for box in boxes:
-        mask=planner.box_mask(box)
-        if mask is None:return False
-        raw &= ~mask
+    raw = (BodySweepMap(planner, boxes) if sweep is None else sweep).raw
+    if raw is None:
+        return False
     xx,yy=_collision_samples(planner,margin)
     origin=np.asarray(position[:2])
     # Retain the cheap rejection of an already occupied starting footprint.

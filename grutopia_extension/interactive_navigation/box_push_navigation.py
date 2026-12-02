@@ -76,7 +76,11 @@ class BoxPushPlanner:
         extent=np.array([abs(c)*width/2+abs(s)*depth/2,abs(s)*width/2+abs(c)*depth/2])
         r0,c0=self.cell(xy-extent);r1,c1=self.cell(xy+extent)
         mask=np.zeros_like(self.free)
-        if r0<0 or c0<0 or r1>=mask.shape[0] or c1>=mask.shape[1]:return None
+        if getattr(self, 'clip_sweep_boxes', False):
+            r0,c0=max(0,r0),max(0,c0)
+            r1,c1=min(r1,mask.shape[0]-1),min(c1,mask.shape[1]-1)
+            if r0>r1 or c0>c1:return mask
+        elif r0<0 or c0<0 or r1>=mask.shape[0] or c1>=mask.shape[1]:return None
         yy,xx=np.mgrid[r0:r1+1,c0:c1+1]
         dx=self.limits[0][0]+(xx+.5)*self.resolution-xy[0]
         dy=self.limits[1][0]+(yy+.5)*self.resolution-xy[1]

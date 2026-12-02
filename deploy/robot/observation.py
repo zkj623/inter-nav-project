@@ -190,6 +190,7 @@ class ExperimentFrame:
         self.ground_z = ground_z
         self.metadata = None
         self._origin = self._rotation = self._orientation = None
+        self._lidar_stamp = self._lidar_points = None
 
     def apply(self, snapshot, now, max_age):
         if snapshot.coordinate_transform is not None:
@@ -231,7 +232,13 @@ class ExperimentFrame:
             converted = dict(sensor)
             for key in ('position', 'pointcloud'):
                 if key in sensor:
-                    converted[key] = point(sensor[key])
+                    stamp = sensor.get('source_stamp_ns') if name == 'lidar' and key == 'pointcloud' else None
+                    if stamp is None:
+                        converted[key] = point(sensor[key])
+                    else:
+                        if stamp != self._lidar_stamp:
+                            self._lidar_stamp, self._lidar_points = stamp, point(sensor[key])
+                        converted[key] = self._lidar_points
             if 'orientation' in sensor:
                 converted['orientation'] = multiply(self._orientation, sensor['orientation'])
             sensors[name] = converted

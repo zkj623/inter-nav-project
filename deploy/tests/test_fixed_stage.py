@@ -133,6 +133,8 @@ def test_lid_centering_tracks_net_motion_through_yaw_jitter(stepping):
         ctx.heading = math.radians(6.7 if i%2 else 7.2)
         cmd, done = skill.backend.translate(skill, ctx, target, np.array([0., 1.]), profile.lateral_mps, .03)
         assert skill.state == 'align_lateral' and cmd[2] == 0.
+        if i == 1:
+            assert cmd[1] > .40  # Clear path, including the first gait request.
         result = skill.backend.after_step(skill, ctx, skill._output(cmd))
         if result.state == 'recheck_lid':
             assert not stepping and result.status == 'running' and not any(result.velocity)
@@ -152,6 +154,42 @@ def test_lid_centering_tracks_net_motion_through_yaw_jitter(stepping):
         ctx.position[:2] = pos
         ctx.limiter.observe([*ctx.body_velocity[:2], 0.], ctx.now)
     assert stepping and done and abs(grounded[1]-target[1]) < .03
+
+
+def test_sidestep_updates_only_nearby_obstacles_and_reuses_same_scan(monkeypatch):
+    from deploy.app.config import load
+    from deploy.tests.test_online_navigation import observation
+
+    cfg = load()
+    engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
+    engine._include_map_bounds((-60., -15.), (60., 15.))
+    engine.layers.observed[:] = engine.layers.global_observed[:] = True
+    engine.layers.has_mapped_floor = True
+    engine.layers._bind_local()
+    engine._use_contact_motion(engine.contact_profile)
+    initial = engine.layers.scan_count, engine.layers.global_updates
+    side_hit = (0., .50)
+    first = observation(step=5, points=[[*side_hit, .25], [0., .80, 0.]])
+    full_update = engine.layers.update
+
+    def no_full_map(*args, **kwargs):
+        pytest.fail('Side alignment must not build the full navigation map')
+
+    monkeypatch.setattr(engine.layers, 'update', no_full_map)
+    engine.observe(first, .1, sidestep_only=True)
+    view = engine._sidestep_planner
+    assert max(view.free.shape) <= 41 and engine.planner.free.shape != view.free.shape
+    assert not view.free[view.cell(side_hit)] and engine.planner.free[engine.planner.cell(side_hit)]
+    assert view.free[view.cell((0., .80))]  # Floor returns are excluded.
+    engine.observe(first, .2, sidestep_only=True)
+    assert engine._sidestep_planner is view
+    engine.observe(observation(step=6, points=[[0., .50, 0.]]), .3, sidestep_only=True)
+    view = engine._sidestep_planner
+    assert view.free[view.cell(side_hit)]
+    assert (engine.layers.scan_count, engine.layers.global_updates) == initial
+    monkeypatch.setattr(engine.layers, 'update', full_update)
+    engine.observe(first, .4)
+    assert engine._sidestep_planner is None and engine.layers.scan_count == initial[0] + 1
 
 
 @pytest.mark.parametrize('travel,rotation', [(.12, 0.), (0., 22.)])
@@ -336,8 +374,10 @@ def test_lid_sidestep_without_progress_holds_its_station_until_a_new_lid():
     assert all(e.get('event') != 'box_stage_reposition' for e in engine.events)
 
 
-@pytest.mark.parametrize('can_step', [True, False])
-def test_mapped_landing_10cm_gets_a_local_correction_before_changing_station(can_step, monkeypatch):
+@pytest.mark.parametrize('case, expected_steps', [
+    ('clear', 2), ('partial_first_step', 2), ('stall', 1), ('box_refit', 1), ('already_aligned', 0),
+])
+def test_mapped_landing_rechecks_after_each_correction(case, expected_steps, monkeypatch):
     from types import SimpleNamespace
     from deploy.app.config import load
     from deploy.tests.test_sdk_contact_profile import permission
@@ -359,36 +399,70 @@ def test_mapped_landing_10cm_gets_a_local_correction_before_changing_station(can
     engine.full_motion_feedback = True
     engine.heading = math.radians(-6.)
     engine.orientation = (math.cos(engine.heading/2), 0., 0., math.sin(engine.heading/2))
-    engine.position = np.array([0., .103 - .70*math.tan(engine.heading), .32])
+    # The field run reduced its stopped error from 12.2 cm to 9.4 cm on
+    # the first correction. Recreate that partial first step.
+    initial_offset = {'partial_first_step': .1224, 'box_refit': .0833, 'already_aligned': .04}.get(case, .103)
+    engine.position = np.array([0., initial_offset - .70*math.tan(engine.heading), .32])
     engine.linear = engine.angular = np.zeros(3)
     engine.tilt = 0.
-    monkeypatch.setattr(engine, '_stationary_box', lambda key: SimpleNamespace(box=box, captured_at=0.))
+    location = SimpleNamespace(box=box, captured_at=0.)
+    monkeypatch.setattr(engine, '_stationary_box', lambda key: location)
     engine.phase = 'box_confirm'
     engine._start_push_skill(plan, permission(object_id=box.id), None, box=box)
     skill = engine.skill
-    skill.state, skill.started, skill.state_since = 'recheck_lid', 0., 0.
+    skill.state = 'align_lateral' if case == 'already_aligned' else 'recheck_lid'
+    skill.started = skill.state_since = 0.
     skill.initial_box = np.array(box.xy)
+    first_stop_y = engine.position[1] - .0286
+    check = engine.planner.motion_backend.checked_contact_command
+
+    def check_side_motion(request, *args, **kwargs):
+        if (case == 'partial_first_step' and skill.landing_corrections == 1
+                and engine.position[1] <= first_stop_y + 1e-9 and np.any(np.asarray(request)[:2])):
+            return np.zeros(3), False
+        return check(request, *args, **kwargs)
+
+    monkeypatch.setattr(engine.planner.motion_backend, 'checked_contact_command', check_side_motion)
     peak = 0.
-    for i in range(1, 101):
+    for i in range(1, 150):
         engine.now = i * .10
         velocity = engine._skill_step(None)
         if engine.phase != 'skill':
             break
+        if case == 'box_refit' and skill.landing_corrections == 1:
+            # A new fit would move the projected face far enough to reject the correction.
+            refit = replace(box, xy=(1.10, -.055))
+            location = SimpleNamespace(box=refit, captured_at=engine.now)
+            engine.layers.current_boxes = [refit]
+        if case == 'already_aligned':
+            # No newer scan or map arrives while the robot finishes braking.
+            location = None
         assert engine.skill is skill and not engine.rejected_stages
         peak = max(peak, -velocity[1])
         # A command below the gait deadband can lean the robot without stepping.
-        step_speed = max(0., -velocity[1]-.25) if can_step else 0.
+        deadband = .15 if case == 'partial_first_step' and skill.landing_corrections == 1 else .25
+        step_speed = max(0., -velocity[1]-deadband) if case != 'stall' else 0.
+        if case == 'partial_first_step' and skill.landing_corrections == 1:
+            step_speed = min(step_speed, max(0., (engine.position[1] - first_stop_y) / .10))
         engine.position[1] -= step_speed * .10
         engine.linear = np.array([0., -step_speed, 0.])
         engine.limiter.observe([*engine.linear[:2], 0.], engine.now)
     attempts = [e for e in engine.events if e.get('reason') == 'correct_stopped_landing']
-    assert len(attempts) == 1 and peak >= .29
+    assert [e['correction'] for e in attempts] == list(range(1, expected_steps+1))
     outside = [e for e in engine.events if e.get('event') == 'box_landing_outside_face']
-    assert outside[0]['will_recenter'] and outside[0]['landing_offset_m'] == pytest.approx(.103)
-    if can_step:
+    if expected_steps:
+        assert peak >= .29
+        assert outside[0]['will_recenter'] and outside[0]['landing_offset_m'] == pytest.approx(initial_offset)
+    else:
+        assert not outside and peak == 0.
+    if case == 'partial_first_step':
+        assert outside[1]['will_recenter'] and outside[1]['landing_offset_m'] == pytest.approx(.0938)
+        assert outside[1]['settled_lateral_travel_m'] == pytest.approx(.0286)
+    if case != 'stall':
         assert engine.phase == 'timed_push' and velocity[0] > 0.
         accepted = next(e for e in engine.events if e.get('to') == 'engage')
-        assert abs(accepted['landing_offset_m']) <= skill.config.alignment_tolerance
+        assert abs(accepted['landing_offset_m']) <= skill.config.preparation_face_offset_max
+        assert accepted['box_observed_at'] == 0. and skill.timed_push.box is box
     else:
         assert engine.phase == 'box_stage_brake' and not engine.execution.active
         assert engine.stage_retry_reason == 'confirmed_landing_outside_face'

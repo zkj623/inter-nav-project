@@ -10,6 +10,7 @@ carry newer measured odometry with the original scan timestamp. The raw
 record keeps an average ``hz`` cadence.
 """
 from copy import deepcopy
+from dataclasses import replace
 import json
 import threading
 import time
@@ -70,7 +71,7 @@ class LiveObservations:
             self.generation += 1
             self.packet = self.delivered = None
 
-    def wait_next(self, snapshot, timeout, not_before=None, *, distinct_lidar=False):
+    def wait_next(self, snapshot, timeout, not_before=None, *, distinct_lidar=False, distinct_pose=False):
         """Wake the consumer on fresh evidence, rather than drift one tick behind.
 
         With ``not_before``, only a packet published at or after that monotonic
@@ -90,6 +91,8 @@ class LiveObservations:
                 return True
             if distinct_lidar and snapshot is not None and candidate.lidar_at == snapshot.lidar_at:
                 return False
+            if distinct_pose and snapshot is not None and candidate.pose_at <= snapshot.pose_at:
+                return False
             return not_before is None or packet[3] >= not_before
         with self.changed:
             return self.changed.wait_for(ready, timeout=max(0., timeout))
@@ -100,6 +103,7 @@ class LiveObservations:
         wait_frame = getattr(self.sensors, 'wait_frame', None)
         seen = None
         record_due = float('-inf')
+        cropped = None
         try:
             while not self.closed.is_set():
                 if wait_frame is not None:
@@ -133,9 +137,20 @@ class LiveObservations:
                             record_due = max(record_due, snapshot.captured_at - .5*self.period) + self.period
                             self.session.record_observation(snapshot)
                         aligned_scan = snapshot
-                        snapshot = snapshot.navigation_view(self.point_height)
-                        box_scan = (snapshot if self.window_point_height is None else
-                                    aligned_scan.navigation_view(self.window_point_height))
+                        sensors = snapshot.observation['sensors']
+                        lidar = sensors.get('lidar', {})
+                        cloud = lidar.get('pointcloud')
+                        scan = lidar.get('physics_step')
+                        if cropped is not None and cloud is cropped[0] and scan == cropped[1] and 'camera' not in sensors:
+                            snapshot, box_scan = (replace(aligned_scan, observation={**aligned_scan.observation,
+                                'sensors': {**sensors, 'lidar': view}}) for view in cropped[2:])
+                        else:
+                            snapshot = snapshot.navigation_view(self.point_height)
+                            box_scan = (snapshot if self.window_point_height is None else
+                                        aligned_scan.navigation_view(self.window_point_height))
+                            cropped = ((cloud, scan, snapshot.observation['sensors']['lidar'],
+                                        box_scan.observation['sensors']['lidar'])
+                                       if cloud is not None and scan is not None and snapshot.geometry_calibrated else None)
                         if self.window_submit is not None:
                             self.window_submit(box_scan if self.world_boundary is None else
                                                box_scan.navigation_view(None, self.world_boundary))

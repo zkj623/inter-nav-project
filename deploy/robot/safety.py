@@ -80,7 +80,8 @@ class CommandGuard:
             self.stop('command_timeout')
         return self.armed
 
-    def submit(self, command, generated_at, expires_at, now, interaction=None, *, field_sidestep=False):
+    def submit(self, command, generated_at, expires_at, now, interaction=None, *, field_sidestep=False,
+               obstacle_expires_at=None):
         if not self.armed:
             return False
         if not all(math.isfinite(v) for v in (generated_at, expires_at, now)):
@@ -107,13 +108,17 @@ class CommandGuard:
             return False
         if field_sidestep:
             cap = self.config.get('field_sidestep_max_mps')
-            if cap is None or interaction is not None or not is_lateral_stride(self.velocity):
+            if (cap is None or interaction is not None or not is_lateral_stride(self.velocity)
+                    or (obstacle_expires_at is not None and not math.isfinite(obstacle_expires_at))):
                 self.stop('invalid_field_sidestep')
                 return False
             self.velocity = checked_velocity(self.velocity, dict(self.config['contact_limits'], max_vy=cap))
+            self.sidestep_until = generated_at + FIELD_SIDESTEP_SECONDS
+            if obstacle_expires_at is not None:
+                self.sidestep_until = min(self.sidestep_until, obstacle_expires_at)
         elif self.sidestep_until is not None:
             self.output.fill(0.)
-        self.sidestep_until = generated_at + FIELD_SIDESTEP_SECONDS if field_sidestep else None
+            self.sidestep_until = None
         if self.contact.active is not None and self.contact.active['phase'] == 'timed_push':
             if self.launched_segment == self.contact.active['id'] and self.forward_started_at is None:
                 self.stop('timed_push_after_forward_motion')
@@ -143,7 +148,7 @@ class CommandGuard:
             if now + 1 / self.config['poll_hz'] >= self.sidestep_until:
                 self.output.fill(0.)
             else:
-                # The planner already slew-limited and swept this exact ray.
+                # The planner chose and swept this exact stride.
                 # Re-ramping every short stride can keep the gait below lift-off.
                 self.output[:] = self.velocity
             self.last_time = now

@@ -1038,11 +1038,14 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
         engine.push_speed_sent(sent['object_id'])
         assert engine.stroke_dispatched
         assert sent['object_id'] == pinned.box_id and sent['worker_at'] > confirmed['time_s']
-        assert 0 < sent['velocity'][0] <= field['contact_profile']['push_max_mps']
+        launch_cap = (config['runtime']['control']['field_push_launch_speeds'][pinned.box_id]
+                      if timed else field['contact_profile']['push_max_mps'])
+        assert 0 < sent['velocity'][0] <= launch_cap
         assert any(t == sent['worker_at'] and np.array_equal(v, sent['velocity']) for t, v in moves)
         peak_forward = max(v[0] for t, v in moves if sent['worker_at'] <= t < stop_at)
         if timed:
-            assert peak_forward == pytest.approx(engine.trial_report['timed_push']['speed_mps'])
+            push = engine.trial_report['timed_push']
+            assert peak_forward == pytest.approx(max(push['approach_speed_mps'], push['speed_mps']))
         else:
             assert .10 <= peak_forward <= field['contact_profile']['push_max_mps']+1e-8
         if from_memory:

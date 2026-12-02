@@ -82,7 +82,7 @@ class NavigationController:
         engine = self.tasks.engine
         # A fixed stroke uses odometry for pace and settling. The navigation
         # phase after the stop gets a fresh scan before planning again.
-        if (engine.mapped_route_control or engine.phase in TIMED_PUSH_PHASES
+        if (engine.mapped_route_control or engine.phase in TIMED_PUSH_PHASES or engine.box_sidestep_control
                 or (self.planning_hold is None and engine.aligning_mapped_box)):
             return snapshot.pose_at
         return min(snapshot.lidar_at, snapshot.pose_at)
@@ -132,9 +132,9 @@ class NavigationController:
             if event.get('event') == 'push_speed_sent':
                 self.tasks.engine.push_speed_sent(event.get('object_id'), interaction_id=event.get('interaction_id'),
                                                   worker_at=event.get('move_at', event.get('worker_at')))
-                print(f"已向 Go2 发送顶箱速度，前进 {event['velocity'][0]*100:.1f} cm/s。", flush=True)
+                print(f"已向 Go2 发送首条前进指令 {event['velocity'][0]*100:.1f} cm/s。", flush=True)
             elif event.get('event') == 'timed_push_speed_reached':
-                print(f"已向 Go2 发送目标推箱速度 {event['velocity'][0]*100:.1f} cm/s。", flush=True)
+                print(f"SDK 前进指令达到当前速度上限 {event['velocity'][0]*100:.1f} cm/s。", flush=True)
             state = event['state']
             self.motion_detail = event.get('detail', '')
             if state in ('stopping', 'stopped'):
@@ -470,7 +470,8 @@ class NavigationController:
                     if kind == 'box_face_from_map':
                         print(f"已完成转向，使用地图中最后确认的 {event['box_id']} 位置对齐和推箱。", flush=True)
                     if kind == 'box_landing_outside_face':
-                        action = '先横移补正再复核' if event['will_recenter'] else '重新选择箱边站位'
+                        action = (f"进行第 {event['completed_corrections']+1} 次横移补正"
+                                  if event['will_recenter'] else '重新选择箱边站位')
                         print(f"停稳后机头预计偏离箱面中心 {abs(event['landing_offset_m'])*100:.1f} 厘米，"
                               f"允许 {event['allowed_offset_m']*100:.1f} 厘米，{action}。", flush=True)
                     if kind == 'post_push_navigation_resumed':
@@ -483,11 +484,17 @@ class NavigationController:
                             and event['new_target'] is not None):
                         print("已转向箱面，当前站位未确认箱面，正在前往同一箱面的另一处站位补看。", flush=True)
                     if kind == 'timed_push_planned':
-                        print(f"推前复核通过，距箱面 {event['nose_gap_m']*100:.0f} 厘米，"
+                        print(f"对齐通过，距箱面 {event['nose_gap_m']*100:.0f} 厘米，"
                               f"请求以 {event['approach_speed_mps']*100:.0f} 厘米/秒接近，"
-                              f"接近 {event['approach_seconds']:.2f} 秒，再直推 {event['stroke_seconds']:.2f} 秒后停车。", flush=True)
+                              f"最多接近 {event['approach_timeout_s']:.2f} 秒，"
+                              f"走完间隙后以最高 {event['speed_mps']*100:.0f} 厘米/秒"
+                              f"直推 {event['stroke_seconds']:.2f} 秒。", flush=True)
                     if kind == 'timed_push_stroke_started':
-                        print(f"里程计测得已向前 {event['forward_travel_m']*100:.0f} 厘米，开始定时直推。", flush=True)
+                        print(f"里程计测得已走完箱前间隙，向前 {event['forward_travel_m']*100:.0f} 厘米，"
+                              "开始定时直推。", flush=True)
+                    if kind == 'timed_push_approach_timeout':
+                        print(f"推箱接近超时，向前走了 {event['forward_travel_m']*100:.0f} 厘米，"
+                              f"箱前间隙为 {event['nose_gap_m']*100:.0f} 厘米。", flush=True)
                     if kind == 'post_push_buffer_recovery':
                         print('Go2 在障碍膨胀区内，正在调整站位。', flush=True)
                     if kind == 'push_face_rejected':
@@ -521,13 +528,18 @@ class NavigationController:
                 return self.task_error
             if velocity is not None and self.motion and self.tasks.state == 'active':
                 stamp = self._control_stamp(snapshot)
-                if engine.preparing_box_push and not any(velocity):
-                    # A fresh pose measures braking. Lateral motion and contact
-                    # still use the original scan lease at the face.
+                field_sidestep = engine.field_sidestep and is_lateral_stride(velocity)
+                if field_sidestep:
+                    stamp = snapshot.pose_at
+                elif engine.preparing_box_push and not any(velocity):
+                    # A fresh pose is sufficient to measure braking.
                     stamp = snapshot.pose_at
                 expires, interaction = self._command_lease(now, stamp, engine.interaction_command)
                 dispatch_at = time.monotonic()
-                if engine.aligning_mapped_box and dispatch_at - snapshot.lidar_at >= self.robot['max_data_age_s']:
+                scan_deadline = snapshot.lidar_at + self.robot['max_data_age_s']
+                if engine.box_sidestep_control and not field_sidestep and any(velocity):
+                    expires = min(expires, scan_deadline)
+                if (field_sidestep or engine.aligning_mapped_box or engine.box_sidestep_control) and dispatch_at >= scan_deadline:
                     self.pause('box_alignment_obstacle_scan_stale')
                     return self.task_error
                 if expires <= dispatch_at:
@@ -554,14 +566,18 @@ class NavigationController:
                         return self.task_error
                     self.session.event('command_discarded', reason='previous_command_expired',
                                        previous_expires_at=self.last_expires_at, discarded_at=dispatch_at,
-                                       decision_duration_s=decision_duration, delivery='not_queued')
+                                       decision_duration_s=decision_duration, delivery='not_queued',
+                                       phase=engine.phase, decision_stages_s=dict(self.tasks.last_timings),
+                                       pose_age_at_discard=dispatch_at-snapshot.pose_at,
+                                       lidar_age_at_discard=dispatch_at-snapshot.lidar_at)
                     self.pause('control_deadline_missed')
                     return self.task_error
                 options = {}
                 if interaction is not None:
                     options['interaction'] = interaction
-                elif engine.field_sidestep and is_lateral_stride(velocity):
+                elif field_sidestep:
                     options['field_sidestep'] = True
+                    options['obstacle_expires_at'] = scan_deadline
                 command_id = self.motion.submit(velocity, now, expires, **options)
                 self.last_expires_at = expires
                 self.last_contact_source_deadline = (interaction['source_expires_at']
@@ -572,6 +588,7 @@ class NavigationController:
                 submitted_at = time.monotonic()
                 self.session.event('command_requested', generated_at=now, expires_at=expires,
                                    velocity=velocity, decision_duration_s=decision_duration,
+                                   phase=engine.phase, obstacle_expires_at=scan_deadline if field_sidestep else None,
                                    decision_stages_s=dict(self.tasks.last_timings),
                                    submitted_at=submitted_at, remaining_valid_s=expires-submitted_at,
                                    pose_age_at_submit=submitted_at-snapshot.pose_at,

@@ -311,19 +311,39 @@ def test_field_push_launch_cannot_repeat_after_braking_in_same_segment():
     assert guard.tick(10.14)[0] == pytest.approx(.004)
 
 
+def test_field_sidestep_uses_odometry_lease_and_stops_at_obstacle_expiry(monkeypatch):
+    cfg = load()['runtime']['control']
+    writer = protocol_client(ReplyPipe())
+    writer.submit((0., .45, 0.), 10., 10.35, field_sidestep=True, obstacle_expires_at=10.085)
+    writer.submit((0., .45, 0.), 10.12, 10.47, field_sidestep=True, obstacle_expires_at=10.28)
+    first, second = writer.pipe.sent
+    reports, moves = run_worker(monkeypatch, [(10., dict(op='arm')), (10., first), (10.12, second)],
+                                worker_control=cfg)
+    assert moves[0][1][1] == pytest.approx(.45)
+    assert any(v[1] == 0. for t, v in moves if .085 <= t - 10. < .12)
+    assert all(v[1] == pytest.approx(.45) for t, v in moves if .12 <= t - 10. < .24)
+    acks = [r for r in reports if r.get('kind') == 'command_ack']
+    assert [r['expires_at'] for r in acks] == pytest.approx([10.35, 10.47])
+    assert [r['sidestep_until'] for r in acks] == pytest.approx([10.085, 10.28])
+    assert all(r['accepted'] for r in acks)
+
+
 def test_timed_push_worker_cuts_forward_output_even_if_planner_keeps_sending(monkeypatch):
     cfg = fixed_box_config()['runtime']['control']
-    def packet(t, duration=.11):
-        return dict(velocity_packet(t, phase='timed_push', object_id='box-1', limits=cfg['contact_limits'],
-                                    forward_duration_s=duration), velocity=[.2, 0., 0.])
+    def packet(t, speed=.20, duration=.21):
+        limits = {**cfg['contact_limits'], 'max_vx': speed}
+        return dict(velocity_packet(t, phase='timed_push', object_id='box-1', limits=limits,
+                                    forward_duration_s=duration), velocity=[speed, 0., 0.])
 
-    reports, moves = run_worker(monkeypatch, [(10., dict(op='arm')), (10.04, packet(10.04)),
-        (10.14, packet(10.14)), (10.22, packet(10.22)), (10.28, packet(10.28, .3))], worker_control=cfg)
+    reports, moves = run_worker(monkeypatch, [(10., dict(op='arm')), (10.04, packet(10.04, .35, 1.)),
+        (10.14, packet(10.14)), (10.22, packet(10.22)), (10.28, packet(10.28, duration=.3))], worker_control=cfg)
     sent, = [r for r in reports if r.get('event') == 'push_speed_sent']
     assert sent['move_at'] == pytest.approx(10.04)
-    assert all(v[0] == pytest.approx(.2) for t, v in moves if 10.04-1e-9 <= t < 10.15)
-    assert any(t >= 10.16-1e-9 for t, _ in moves)
-    assert all(not v.any() for t, v in moves if t >= 10.15)
+    assert sent['velocity'][0] == pytest.approx(.35)
+    assert any(t == sent['move_at'] and v[0] == pytest.approx(.35) for t, v in moves)
+    assert all(v[0] == pytest.approx(.2) for t, v in moves if 10.14-1e-9 <= t < 10.25-1e-9)
+    assert any(t >= 10.26-1e-9 for t, _ in moves)
+    assert all(not v.any() for t, v in moves if t >= 10.25-1e-9)
     assert any(r['detail'] == 'timed_push_changed_without_stop' for r in reports if r['state'] == 'stopping')
 
 
@@ -338,7 +358,7 @@ def test_field_writer_ramps_to_stroke_speed_and_can_only_shorten_its_timer(monke
         packets.append((t, dict(packet, velocity=[.8, 0., 0.])))
     reports, moves = run_worker(monkeypatch, packets, worker_control=cfg)
     sent, = [r for r in reports if r.get('event') == 'push_speed_sent']
-    assert sent['velocity'] == pytest.approx([.20, 0., 0.])
+    assert sent['velocity'] == pytest.approx([.35, 0., 0.])
     at_speed, = [r for r in reports if r.get('event') == 'timed_push_speed_reached']
     assert at_speed['velocity'] == pytest.approx([.50, 0., 0.])
     assert any(t == at_speed['move_at'] and v[0] == pytest.approx(.50) for t, v in moves)

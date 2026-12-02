@@ -259,6 +259,9 @@ class SdkPushBackend(PushAsideBackend):
             command, done, self.centering_detail = self.centering.move(
                 ctx.position, ctx.heading, ctx.planner, ctx.boxes, ctx.limiter, ctx.now,
                 ctx.body_velocity, angular, ctx.tilt_degrees, target=center, speed_limit=speed)
+            if skill.landing_corrections and self.centering_detail['settled']:
+                self.centering = None
+                return command, True
             return command, done
         if skill.translation_braking:
             if not skill._quiet(ctx):
@@ -329,17 +332,19 @@ class SdkPushBackend(PushAsideBackend):
         if measured.shape!=(3,) or not np.isfinite(measured).all():return False
         command_acceleration = (ctx.limiter.linear_acceleration if self.timed_face_push and not contact
                                 and skill.state == 'align_lateral' else None)
+        sweep = self.centering.sweep if self.centering_detail and self.centering is not None else None
         for velocity, acceleration in ((command, command_acceleration), (measured, None)):
             horizon=self.profile.motion_horizon(velocity, linear_acceleration=acceleration)
             if (acceleration is not None and self.centering_detail.get('field_sidestep')
                     and is_lateral_stride(velocity)):
                 horizon = field_sidestep_horizon(self.profile, velocity, ctx.limiter)
             safe=body_motion_clear(ctx.planner,boxes,ctx.position,ctx.heading,
-                velocity[0],velocity[2],horizon=horizon,lateral=velocity[1])
+                velocity[0],velocity[2],horizon=horizon,lateral=velocity[1],sweep=sweep)
             if not safe and not contact and abs(velocity[2])<.10 and abs(command[2])<1e-8:
                 c,s=math.cos(ctx.heading),math.sin(ctx.heading)
                 target=np.asarray(ctx.position[:2])+np.array([[c,-s],[s,c]])@velocity[:2]*horizon
-                safe=body_translation_recovery_clear(ctx.planner,boxes,ctx.position,ctx.heading,target,require_clear_end=False)
+                safe=body_translation_recovery_clear(ctx.planner,boxes,ctx.position,ctx.heading,target,
+                                                     require_clear_end=False,sweep=sweep)
             if not safe:return False
         if contact and (not self.timed_face_push or skill.box_within_stopping_reach(ctx, command)):
             # Reserve the box's complete swept extent, including measured
