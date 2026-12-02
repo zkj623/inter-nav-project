@@ -61,6 +61,11 @@ class PlanningRequired(RuntimeError):
     """Yield before unbounded global work while a motion lease is active."""
 
 
+# Decision cycles the strict short-end preference stays patient while fresh
+# scans could still reveal a stance, before automatic selection takes over.
+UPPER_SHORT_END_FALLBACK_DECISIONS = 3
+
+
 class DeploymentNavigationMap(OnlineNavigationMap):
     def __init__(self, *args, world_boundary=None, startup_clear_area=None, box_map_occupied_threshold=None,
                  box_approach_margin=0., upper_short_end=False, field_floor_ids=(), **kwargs):
@@ -355,6 +360,7 @@ class NavigationEngine:
         self.trial_report = None
         self.interrupted_push = None
         self.rejected_push_faces = {}
+        self.upper_plan_failures = 0
         self.pushable_ids = {row['id'] for row in self.interaction.get('boxes', ()) if row['push_allowed']}
         self.execution = InteractionExecution(self.contact_profile, self.interaction.get('max_skill_seconds', 180.))
         self.interaction_command = None
@@ -1745,6 +1751,17 @@ class NavigationEngine:
                                and self.skill.backend.centering_detail.get('field_sidestep', False))
         return self._output(action['move_by_speed'])
 
+    def _degrade_to_auto_face(self, reason):
+        """Keep pushing when the configured upper short end proves unreachable."""
+        if not self.upper_short_end:
+            return
+        self.upper_short_end = False
+        self.auto_face = True
+        # Automatic selection can park a measured carton across the boundary
+        # while it opens the route; grid sweeps still bound every stroke.
+        self.planner.box_may_cross_boundary = self.world_boundary is not None
+        self.events.append(dict(event='upper_short_end_fallback', time_s=self.now, reason=reason))
+
     def _reject_push_face(self, reason):
         if not self.auto_face:
             return self._finish(False, 'push_aside:'+reason)
@@ -2261,6 +2278,7 @@ class NavigationEngine:
                                                        guidance_boxes={key: pose.recent(self.now)
                                                                        for key, pose in self.guidance_poses.items()})
             if plan is not None:
+                self.upper_plan_failures = 0
                 box = self.layers.detected_boxes[plan.box_id]
                 sweep_clear = (None if self.timed_face_push else trial_push_speed(
                     self.planner, box, plan.direction, current, push_free, self.contact_profile, plan.push_distance) is not None)
@@ -2271,7 +2289,15 @@ class NavigationEngine:
                     'initial_xy': list(plan.initial_xy), 'destination_xy': list(plan.destination_xy),
                     'push_direction': list(plan.direction), 'approach_xy': list(plan.approach_xy)})
                 return self._apply_decision(decision, None, recognition)
-            if self.timed_face_push:
+            if self.upper_short_end:
+                # Stay patient for a few decision cycles: fresh scans can
+                # still reveal an end-face stance. After that, no reachable
+                # end exists in this scene and automatic face selection
+                # takes over instead of waiting forever.
+                self.upper_plan_failures += 1
+                if self.upper_plan_failures >= UPPER_SHORT_END_FALLBACK_DECISIONS:
+                    self._degrade_to_auto_face('no_reachable_upper_short_end')
+                    return self._auto_decision(recognition)
                 return self._apply_decision(BoxDecision('wait', 'no_reachable_upper_short_end'), None, recognition)
             if self.passage is None and self._try_narrow_passage():
                 return self._brake()

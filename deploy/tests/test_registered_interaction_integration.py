@@ -568,6 +568,71 @@ def test_upper_short_end_waits_for_box_even_with_a_clear_nearby_goal():
     assert engine.result['reason'] == 'push_aside:first_push_displacement_unconfirmed'
 
 
+def test_upper_short_end_falls_back_to_automatic_face_selection():
+    """A carton whose long axis lies along the route still gets pushed."""
+    import math
+    from grutopia_extension.interactive_navigation.box_push_navigation import BoxState
+    from deploy.tests.test_online_navigation import observation
+    config = fixed_box_config()
+    engine = NavigationEngine(config['navigation'], config['interaction'])
+    assert engine.upper_short_end and not engine.auto_face
+    packet = observation(1, position=(0., -.3, .32), points=[(2.8, -.3, .03)])
+    packet.update(body_linear_velocity=np.zeros(3), body_angular_velocity=np.zeros(3))
+    engine.set_goal((4., -.3, .32), 0.)
+    engine.update(packet, .1)
+    # The registered carton lies across the corridor with its long end along
+    # the robot-to-goal route, so no short-end stroke can cross that route.
+    yaw = math.pi/2
+    box = BoxState('box-1', (2., -.3), (.8, .3, .3), local_dimensions=(.3, .8, .3),
+                   orientation=(math.cos(yaw/2), 0., 0., math.sin(yaw/2)), center_z=.15)
+    layers = engine.layers
+    layers.observed[layers.interior] = True
+    layers.evidence.log_odds[layers.interior] = -4.
+    layers.detected_boxes['box-1'] = box
+    layers.current_boxes = [box]
+    layers.refresh_global(reason='test')
+    layers._bind_local()
+    engine.trial_targets = frozenset({'box-1'})
+    engine.phase = 'decide'
+    layers.decision = {}
+    engine.next_decision = 0.
+    with layers.global_planning() as boxes:
+        push_free = engine.planner.box_free & engine.planner.free
+        strict = engine.planner.first_contact_plan(engine.position[:2], boxes, engine.trial_targets,
+                                                   push_free, engine.contact_profile, upper_end_goal=engine.goal[:2])
+        flexible = engine.planner.first_contact_plan(engine.position[:2], boxes, engine.trial_targets,
+                                                     push_free, engine.contact_profile,
+                                                     auto_push_speed=engine.interaction['timed_push_speed_mps'],
+                                                     goal=engine.goal[:2])
+    assert strict is None
+    # Automatic selection still accepts this geometry: it checks the route
+    # that each stroke opens instead of requiring a fixed face orientation.
+    assert flexible is not None and flexible.remaining_route_m is not None
+    from deploy.app.navigation import UPPER_SHORT_END_FALLBACK_DECISIONS
+    for _ in range(UPPER_SHORT_END_FALLBACK_DECISIONS - 1):
+        engine._decide(None)
+        # Patient while fresh scans could still reveal an end-face stance.
+        assert engine.upper_short_end and not engine.auto_face
+        assert engine.decision['reason'] == 'no_reachable_upper_short_end'
+        assert engine.status == 'running'
+        engine.now += 1.
+    engine._decide(None)
+    # The strict end-face plan kept failing; the engine degrades once instead
+    # of waiting forever for a stance that this scene cannot offer.
+    fallback = [event for event in engine.events if event.get('event') == 'upper_short_end_fallback']
+    assert fallback and fallback[0]['reason'] == 'no_reachable_upper_short_end'
+    assert not engine.upper_short_end and engine.auto_face
+    assert engine.planner.box_may_cross_boundary == (engine.world_boundary is not None)
+    assert engine.decision['reason'] != 'no_reachable_upper_short_end'
+    assert engine.status == 'running'
+    # A fresh task keeps the generalized selection after the degradation.
+    engine.set_goal((4., -.3, .32), 1.)
+    assert engine.auto_face and not engine.upper_short_end
+    engine._decide(None)
+    assert len(fallback) == 1
+    assert engine.status == 'running'
+
+
 def test_first_push_dispatch_review_and_same_goal_replan():
     from deploy.interaction.first_push import FirstPushSkill
     from deploy.perception.box_memory import BoxMapMemory

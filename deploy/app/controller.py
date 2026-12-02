@@ -497,6 +497,8 @@ class NavigationController:
                               f"箱前间隙为 {event['nose_gap_m']*100:.0f} 厘米。", flush=True)
                     if kind == 'post_push_buffer_recovery':
                         print('Go2 在障碍膨胀区内，正在调整站位。', flush=True)
+                    if kind == 'upper_short_end_fallback':
+                        print('当前场景没有可用的上方短端面，自动改为在全部实测箱面中选择可执行推面。', flush=True)
                     if kind == 'push_face_rejected':
                         dx, dy = event['push_direction']
                         print(f"箱号 {event['box_id']} 推前复核未通过（{event['reason']}），"
@@ -505,8 +507,12 @@ class NavigationController:
                         if event.get('reason') == 'inspect_blocking_box':
                             print('箱子挡住了路线，当前推面不可执行，先去箱边补看。', flush=True)
                         if event.get('decision_kind') == 'push':
-                            detail = (f"从地图上方推短端面，计划向下推 {event['push_distance_m']*100:.0f} cm。"
-                                      if event.get('reason') == 'upper_short_end_approach' else '')
+                            if event.get('reason') == 'upper_short_end_approach':
+                                dx, dy = event['push_direction']
+                                detail = (f"从选定短端面沿推向 ({dx:.2f}, {dy:.2f}) "
+                                          f"计划直推 {event['push_distance_m']*100:.0f} cm。")
+                            else:
+                                detail = ''
                             if event.get('reason') == 'automatic_face_approach':
                                 dx, dy = event['push_direction']
                                 detail = f"自动选面，推向 ({dx:.2f}, {dy:.2f})，机身计划推进 {event['push_distance_m']*100:.1f} cm。"

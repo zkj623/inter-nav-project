@@ -352,7 +352,14 @@ class RegisteredFacePlanner(SidePushPlanner):
                 continuation = speed = None
                 if upper_end_goal is not None:
                     # An end face is normal to the long horizontal dimension.
-                    if box.dimensions[axis] <= box.dimensions[1-axis] or -direction[1] <= abs(direction[0]):
+                    if box.dimensions[axis] <= box.dimensions[1-axis]:
+                        continue
+                    # Either end face can serve. The stroke must carry the
+                    # carton across the robot-to-goal corridor, never along it,
+                    # so any box orientation that leaves one end clear qualifies.
+                    route = np.asarray(upper_end_goal, float) - np.asarray(start, float)[:2]
+                    reach = float(np.linalg.norm(route))
+                    if reach < 1e-9 or abs(float(direction @ route)) >= math.sqrt(.5)*reach:
                         continue
                 elif exploration is not None:
                     option = self._exploration_stroke(exploration, box, direction, extent, boxes, free, profile, auto_push_speed)

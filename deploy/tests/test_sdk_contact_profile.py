@@ -455,6 +455,13 @@ def test_field_plan_only_approaches_the_upper_short_end(yaw):
     assert plan.approach_xy[1] > box.xy[1] and plan.direction[1] < -.95
     assert abs(np.dot(plan.direction, [np.cos(angle), np.sin(angle)])) < 1e-6
     planner.static_clear[planner.cell(plan.approach_xy)] = False
+    # Either end face can carry the carton off the robot-to-goal corridor.
+    # Blocking one stance selects the opposite end instead of failing.
+    alternate = planner.first_contact_plan((-1.5, 0.), [box], {'B1'}, unverified, profile(), upper_end_goal=(1.5, 0.))
+    assert alternate is not None
+    assert np.dot(alternate.direction, plan.direction) < -1e-6
+    assert abs(np.dot(alternate.direction, [np.cos(angle), np.sin(angle)])) < 1e-6
+    planner.static_clear[planner.cell(alternate.approach_xy)] = False
     assert planner.first_contact_plan((-1.5, 0.), [box], {'B1'}, unverified, profile(), upper_end_goal=(1.5, 0.)) is None
 
 

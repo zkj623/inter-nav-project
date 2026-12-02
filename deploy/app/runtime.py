@@ -281,7 +281,8 @@ def run_live(args, config):
                             and any(row['push_allowed'] for row in tracking['boxes']))
             if push_enabled and tasks.engine.first_push:
                 if config['interaction'].get('first_push_face') == 'upper_short_end':
-                    print('首次推箱已启用。从地图上方接近短端面，向下推，停稳复测后检查原目标通路。', flush=True)
+                    print('首次推箱已启用。优先从地图上方接近短端面，向下推，停稳复测后检查原目标通路；'
+                          '短端面不可达时自动改选其余实测箱面。', flush=True)
                 elif tasks.engine.auto_face:
                     print('输入目标后自主找路。箱子挡住目标路线或探索通道时，程序会选择可行的推面和行程。', flush=True)
                 else:
