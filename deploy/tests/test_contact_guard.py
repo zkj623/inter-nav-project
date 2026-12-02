@@ -347,7 +347,7 @@ def test_timed_push_worker_cuts_forward_output_even_if_planner_keeps_sending(mon
     assert any(r['detail'] == 'timed_push_changed_without_stop' for r in reports if r['state'] == 'stopping')
 
 
-def test_field_writer_ramps_to_stroke_speed_and_can_only_shorten_its_timer(monkeypatch):
+def test_field_writer_starts_at_the_authorized_stroke_speed_and_can_only_shorten_its_timer(monkeypatch):
     cfg = fixed_box_config()['runtime']['control']
     packets = [(10., dict(op='arm'))]
     for i in range(13):
@@ -358,13 +358,12 @@ def test_field_writer_ramps_to_stroke_speed_and_can_only_shorten_its_timer(monke
         packets.append((t, dict(packet, velocity=[.8, 0., 0.])))
     reports, moves = run_worker(monkeypatch, packets, worker_control=cfg)
     sent, = [r for r in reports if r.get('event') == 'push_speed_sent']
-    assert sent['velocity'] == pytest.approx([.35, 0., 0.])
+    assert sent['velocity'] == pytest.approx([.50, 0., 0.])
     at_speed, = [r for r in reports if r.get('event') == 'timed_push_speed_reached']
     assert at_speed['velocity'] == pytest.approx([.50, 0., 0.])
     assert any(t == at_speed['move_at'] and v[0] == pytest.approx(.50) for t, v in moves)
     active = [v[0] for t, v in moves if 10.04-1e-9 <= t < 10.99]
-    assert max(active) == pytest.approx(.50)
-    assert max(np.diff(active)) <= cfg['contact_limits']['acceleration'] / cfg['poll_hz'] + 1e-8
+    assert active and np.allclose(active, .50)
     assert all(not v.any() for t, v in moves if t >= 10.99)
     assert any(r.get('detail') == 'timed_push_changed_without_stop' for r in reports)
 

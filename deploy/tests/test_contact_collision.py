@@ -105,9 +105,9 @@ def test_aligned_field_push_runs_until_sdk_timer_expires(motion, face_mode):
         engine.planner.free[:] = engine.planner.box_free[:] = False
         engine.contact_collision.evidence.static_occupied[:] = True
         engine.contact_collision.points = np.array([[1.30, -.24, .17]])
-    np.testing.assert_allclose(engine._start_timed_push(ctx), [.35, 0., 0.])
+    np.testing.assert_allclose(engine._start_timed_push(ctx), [.50, 0., 0.])
     push = engine.skill.timed_push
-    assert push.stroke_seconds == pytest.approx((.40/.35) * 4/3)
+    assert push.stroke_seconds == pytest.approx(2.0)
     assert not engine.stroke_dispatched
     engine.push_speed_sent(box.id, interaction_id=engine.interaction_command['id'], worker_at=10.03)
 
@@ -120,16 +120,16 @@ def test_aligned_field_push_runs_until_sdk_timer_expires(motion, face_mode):
 
     initial_duration = push.duration
     face_elapsed = push.approach_seconds + .30
-    np.testing.assert_allclose(step(face_elapsed-.01, 0.), [.35, 0., 0.])
+    np.testing.assert_allclose(step(face_elapsed-.01, 0.), [.50, 0., 0.])
     assert push.face_reached_at is None
     velocity = step(face_elapsed, push.gap + .001)
-    assert velocity[0] > 0. and not any(velocity[1:])
+    np.testing.assert_allclose(velocity, [.50, 0., 0.])
     assert push.face_reached_at == pytest.approx(push.sdk_started_at + face_elapsed)
     duration = engine.interaction_command['forward_duration_s']
     assert duration == pytest.approx(face_elapsed + push.stroke_seconds)
     assert duration < initial_duration
     travel = push.gap + (.001 if motion == 'slip' else push.distance + .01)
-    assert step(duration-.005, travel)[0] > 0.
+    np.testing.assert_allclose(step(duration-.005, travel), [.50, 0., 0.])
     np.testing.assert_allclose(step(duration+.001, travel), 0.)
     assert engine.phase == 'push_settle'
     done, = [event for event in engine.events if event.get('event') == 'timed_push_elapsed']
@@ -433,7 +433,7 @@ def test_auto_face_can_park_over_virtual_line_but_checks_real_exterior_returns()
     assert not clear()
 
 
-@pytest.mark.parametrize('depth, center_clearance, robot_fits', [(.80, .46, True), (.30, .19, False)])
+@pytest.mark.parametrize('depth, center_clearance, robot_fits', [(.80, .86, True), (.80, .46, False), (.30, .19, False)])
 def test_auto_push_preflight_applies_field_line_to_robot_at_end_of_stroke(depth, center_clearance, robot_fits):
     from deploy.app.config import ROOT, load
     from deploy.interaction.first_push import SHORT_END_PUSH_DISTANCE_M
@@ -461,27 +461,31 @@ def test_auto_push_preflight_applies_field_line_to_robot_at_end_of_stroke(depth,
     velocity = engine._start_timed_push(ctx)
     if robot_fits:
         assert engine.phase == 'timed_push' and velocity[0] > 0.
+        assert engine.skill.timed_push.stroke_seconds == pytest.approx(2.0)
+        assert engine.skill.timed_push.distance == pytest.approx(1.)
     else:
         np.testing.assert_array_equal(velocity, np.zeros(3))
         assert not engine.execution.active and engine.events[-1]['reason'] == 'robot_push_outside_world_boundary'
 
 
 @pytest.mark.parametrize('reaches_face', [True, False])
-def test_field_push_waits_for_the_odometry_gap_and_ignores_clouds(monkeypatch, reaches_face):
+@pytest.mark.parametrize('gap,route_push,speed', [(.402, .25, .5), (.469, .10, .5), (.402, .10, .25)])
+def test_field_push_waits_for_the_odometry_gap_and_ignores_clouds(monkeypatch, reaches_face, gap, route_push, speed):
     from deploy.app.config import load
     from deploy.interaction.skill_backend import create_push_skill
     from deploy.tests.test_sdk_contact_profile import permission
 
     cfg = load()
+    cfg['interaction']['timed_push_speed_mps'] = speed
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     engine._include_map_bounds((-2., -2.), (4., 2.))
     engine.layers.observed[:] = engine.layers.global_observed[:] = True
     engine.layers._bind_local()
     dims = (.80, .30, .30)
-    # Run c7f57eec stopped after 3.26 s with 18 cm of travel and a 40.2 cm gap.
-    center_x = .402 + engine.contact_profile.nose_offset_m + dims[0]/2
+    # Runs c7f57eec and d1f95e4f cover a short approach and a half-second stroke.
+    center_x = gap + engine.contact_profile.nose_offset_m + dims[0]/2
     box = BoxState('box-1', (center_x, 0.), dims, local_dimensions=dims, orientation=(1., 0., 0., 0.), center_z=.15)
-    plan = SimpleNamespace(box_id=box.id, direction=(1., 0.), push_distance=.25, timed_speed_mps=.20)
+    plan = SimpleNamespace(box_id=box.id, direction=(1., 0.), push_distance=route_push)
     engine.skill = create_push_skill(permission(object_id=box.id), plan, (0., 0.), (4., 0.),
                                      engine.contact_profile, timed_face_push=True)
     engine.skill.contact_started = engine.now = 10.
@@ -497,11 +501,13 @@ def test_field_push_waits_for_the_odometry_gap_and_ignores_clouds(monkeypatch, r
     engine.contact_collision.points = np.array(cloud_points)
     velocity = engine._start_timed_push(ctx)
     push = engine.skill.timed_push
-    np.testing.assert_allclose(velocity, [.35, 0., 0.])
-    assert push.distance == plan.push_distance and push.speed == plan.timed_speed_mps
-    assert engine.interaction_command['limits']['max_vx'] == .35
-    assert push.approach_timeout == pytest.approx(8.04)
-    assert push.stroke_seconds == pytest.approx(1.25)
+    forward = [speed, 0., 0.]
+    np.testing.assert_allclose(velocity, forward)
+    assert push.speed == engine.interaction_command['limits']['max_vx'] == speed
+    assert push.approach_timeout == pytest.approx(gap/.05)
+    minimum_stroke = 2.0
+    assert push.stroke_seconds == pytest.approx(minimum_stroke)
+    assert push.distance == pytest.approx(push.speed*minimum_stroke)
     engine.push_speed_sent(box.id, interaction_id=engine.interaction_command['id'], worker_at=engine.now)
 
     def unexpected_mapping(*args, **kwargs):
@@ -516,19 +522,24 @@ def test_field_push_waits_for_the_odometry_gap_and_ignores_clouds(monkeypatch, r
         obs['lidar_captured_at'] = now - .60
         return engine.update(obs, now)
 
-    np.testing.assert_allclose(step(1, 2.01, .14, cloud_points), [.35, 0., 0.])
-    np.testing.assert_allclose(step(2, 3.26, .18), [.35, 0., 0.])
+    np.testing.assert_allclose(step(1, 2.01, .14, cloud_points), forward)
+    np.testing.assert_allclose(step(2, 3.26, .18), forward)
     assert push.face_reached_at is None
     if reaches_face:
-        np.testing.assert_allclose(step(3, 7.50, .403, cloud_points), [.20, 0., 0.])
-        assert push.face_reached_at == pytest.approx(push.sdk_started_at + 7.50)
-        assert engine.interaction_command['forward_duration_s'] == pytest.approx(8.75)
-        assert engine.interaction_command['limits']['max_vx'] == .20
-        np.testing.assert_allclose(step(4, 8.74, .50), [.20, 0., 0.])
-        np.testing.assert_array_equal(step(5, 8.76, .50, cloud_points), np.zeros(3))
+        face_elapsed = 7.50
+        np.testing.assert_allclose(step(3, face_elapsed, gap+.001, cloud_points), forward)
+        assert push.face_reached_at == pytest.approx(push.sdk_started_at + face_elapsed)
+        cutoff = face_elapsed + minimum_stroke
+        assert engine.interaction_command['forward_duration_s'] == pytest.approx(cutoff)
+        assert engine.interaction_command['limits']['max_vx'] == speed
+        np.testing.assert_allclose(step(4, face_elapsed+.51, gap+route_push), forward)
+        np.testing.assert_allclose(step(5, cutoff-.01, gap+push.distance+.01), forward)
+        np.testing.assert_array_equal(step(6, cutoff+.01, gap+push.distance+.01, cloud_points), np.zeros(3))
         assert engine.phase == 'push_settle'
+        elapsed, = [event for event in engine.events if event['event'] == 'timed_push_elapsed']
+        assert elapsed['stroke_elapsed_s'] == pytest.approx(minimum_stroke+.01)
     else:
-        assert step(3, 8.05, .18, cloud_points) is None
+        assert step(3, push.approach_timeout+.01, .18, cloud_points) is None
         assert engine.result['reason'] == 'push_aside:timed_push_gap_not_reached'
         assert push.face_reached_at is None
         timeout, = [event for event in engine.events if event['event'] == 'timed_push_approach_timeout']
@@ -640,7 +651,7 @@ def test_auto_face_treats_unknown_as_a_possible_continuation_only():
     with layers.global_planning():
         def select():
             return planner.first_contact_plan(start, [box], {box.id}, planner.box_free & local, engine.contact_profile,
-                                              goal=goal, auto_push_speed=.5, prediction=layers.predicted_route_planner())
+                                              goal=goal, auto_push_speed=.25, prediction=layers.predicted_route_planner())
 
         known = planner.planning_observed.copy()
         assert not planner.path(start, goal, [])

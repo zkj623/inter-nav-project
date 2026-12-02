@@ -19,7 +19,7 @@ from deploy.app.narrow_passage import PassageGrid, angle_error, find_passage
 from deploy.perception.box_memory import BoxGuidancePose, BoxMapMemory
 from deploy.perception.local_ground import LocalGround
 from deploy.robot.safety import checked_velocity
-from deploy.interaction.execution import InteractionExecution, TIMED_PUSH_APPROACH_MAX_MPS, TIMED_PUSH_PHASES
+from deploy.interaction.execution import InteractionExecution, TIMED_PUSH_PHASES
 from deploy.interaction.exploration import ExplorationPushRoutes
 from deploy.interaction.collision import ContactCollisionChecker
 from deploy.interaction.box_motion import ObservedBoxMotion
@@ -29,7 +29,7 @@ from deploy.interaction.skill_backend import create_push_skill
 from deploy.interaction.first_push import (RegisteredFacePlanner, TimedFacePush, NEARBY_TURN_RADIUS_M, SHORT_END_YAW_TOLERANCE,
                                           SHORT_END_SETTLED_YAW_TOLERANCE, SHORT_END_MAX_STANDOFF_M, SHORT_END_PUSH_DISTANCE_M, SIDE_STAGE_ARRIVAL_M,
                                           TRIAL_YAW_TOLERANCE, box_stroke_mask, face_dimensions, face_intersection, face_landing_limit,
-                                          face_turn_profile, trial_push_speed)
+                                          face_turn_profile, timed_stroke_distance, trial_push_speed)
 from deploy.robot.observation import navigation_lidar
 from deploy.robot.world_boundary import WorldBoundary
 from deploy.robot.pivot import MeasuredPivotShift, measured_pivot_clear
@@ -379,7 +379,8 @@ class NavigationEngine:
                 braking = self.contact_profile.stopping_distance(speed, pushing=True, command_speed=speed)
                 # Store the whole swept box and the inflated parked box on the same grid.
                 padding = max(self.contact_profile.stop_margin_m, self.mapping_config.robot_radius + .08)
-                exterior = SHORT_END_PUSH_DISTANCE_M + braking + math.sqrt(2)*padding
+                travel = timed_stroke_distance(SHORT_END_PUSH_DISTANCE_M, speed)
+                exterior = travel + braking + math.sqrt(2)*padding
             self.mapping_config = self.world_boundary.grid_config(self.mapping_config, exterior_margin_m=exterior)
         blank = OccupancyGridMap(self.mapping_config)
         planner_type = RegisteredFacePlanner if self.first_push else SidePushPlanner
@@ -1787,29 +1788,20 @@ class NavigationEngine:
         if not math.isfinite(gap) or not 0. <= gap <= skill.config.max_engage_standoff:
             return self._reject_push_face('invalid_timed_push_gap')
         profile = self.contact_profile
-        max_speed = min(self.interaction.get('timed_push_speed_mps') or skill.config.push_max_speed,
-                        self.config['max_forward_speed'])
-        approach_speed = min(max_speed, TIMED_PUSH_APPROACH_MAX_MPS)
-        distance = skill.plan.push_distance
-        planned_speed = getattr(skill.plan, 'timed_speed_mps', None) if self.auto_face else None
-        speed = min(max_speed, planned_speed or max_speed)
-        push = TimedFacePush(context.box, self.position[:2].copy(), gap, distance, speed, approach_speed,
+        speed = min(self.interaction.get('timed_push_speed_mps') or skill.config.push_max_speed,
+                    self.config['max_forward_speed'])
+        distance = timed_stroke_distance(skill.plan.push_distance, speed)
+        push = TimedFacePush(context.box, self.position[:2].copy(), gap, distance, speed,
                              self.now, forward, max_duration=profile.max_contact_seconds)
         if push.stroke_seconds > profile.max_contact_seconds or (gap > 0. and push.approach_timeout <= 0.):
             return self._reject_push_face('timed_push_duration_exceeds_limit')
         if self.auto_face and self.world_boundary is not None:
             if not self.world_boundary.contains_motion(self.position[:2], self.heading, (1., 0., 0.),
-                                                       gap + push.maximum_box_travel, self.body_corners):
-                # Older plans have a distance only. In a fenced experiment
-                # avoid the extra travel of a faster stroke on its fixed timer.
-                if (planned_speed is not None or not
-                        self.world_boundary.contains_motion(self.position[:2], self.heading, (1., 0., 0.),
-                                                            gap + distance, self.body_corners)):
-                    return self._reject_push_face('robot_push_outside_world_boundary')
-                push.speed = approach_speed
+                                                       gap + push.distance, self.body_corners):
+                return self._reject_push_face('robot_push_outside_world_boundary')
         elif self.world_boundary is not None:
             box = RegisteredFacePlanner.oriented_box(push.box)
-            end = np.asarray(box.xy) + forward * push.maximum_box_travel
+            end = np.asarray(box.xy) + forward * push.distance
             if not all(self.world_boundary.contains_box(xy, box.dimensions, math.radians(box.yaw),
                                                         margin=profile.release_margin_m) for xy in (box.xy, end)):
                 return self._reject_push_face('box_outside_world_boundary')
@@ -1829,7 +1821,6 @@ class NavigationEngine:
             return self._finish(False, 'push_aside:robot_unstable')
         if self.now >= self.execution.deadline:
             return self._finish(False, 'push_aside:timed_push_settle_timeout')
-        forward_speed = push.approach_speed
         if self.phase == 'timed_push' and push.sdk_started_at is not None:
             elapsed = self.now - push.sdk_started_at
             travel = float((self.position[:2] - push.origin) @ push.forward)
@@ -1848,25 +1839,14 @@ class NavigationEngine:
                 self.phase = 'push_settle'
                 self.push_stop = MeasuredStopGate(self.contact_profile.settle_seconds)
                 self.events.append(dict(event='timed_push_elapsed', time_s=self.now, duration_s=elapsed,
+                                        stroke_elapsed_s=self.now-push.face_reached_at,
                                         forward_travel_m=travel, reason='stroke_timer'))
-            elif push.face_reached_at is not None:
-                # Reserve a continuous forward request through the end of the
-                # timer. A slow loaded gait can use the full stroke speed.
-                cruise = min(push.speed, self.contact_profile.max_forward_mps)
-                remaining = push.gap + push.distance - travel
-                extra = max(0., remaining - cruise * (push.duration - elapsed))
-                forward_speed = min(push.speed, cruise + extra * self.config['tick_hz'])
         self.layers.decision.update(skill_state=self.phase, execution_state=self.phase)
-        # Keep the speed and stroke chosen by the planner. Source freshness and
-        # the independent writer deadline still apply to each command.
         self.interaction_command = self.execution.metadata(self.phase, self.now, self.execution.deadline)
         if self.phase == 'timed_push':
             self.interaction_command['forward_duration_s'] = push.duration
-            # The SDK lease can tighten its cap during a stroke. Reserve both
-            # speeds initially, then cap the output at the planned stroke speed.
-            self.interaction_command['limits']['max_vx'] = (
-                max(push.approach_speed, push.speed) if push.face_reached_at is None else push.speed)
-            return self._output_within_boundary(np.array([forward_speed, 0., 0.]))
+            self.interaction_command['limits']['max_vx'] = push.speed
+            return self._output_within_boundary(np.array([push.speed, 0., 0.]))
         if not np.any(self.limiter.command) and self.push_stop.update(
                 self.position, self.linear, self.angular, self.tilt, self.now):
             self.skill.stop_trial(self.now, self.position, 'timed_push_settled')
@@ -1882,9 +1862,9 @@ class NavigationEngine:
         key = push.box.id
         self.failed_candidate_views.pop(key, None)
         self.box_viewpoints_tried.pop(key, None)
-        self.box_memory.reset_after_push(key, push.box.xy, np.asarray(push.box.xy) + push.forward * push.maximum_box_travel,
+        self.box_memory.reset_after_push(key, push.box.xy, np.asarray(push.box.xy) + push.forward * push.distance,
                                          cutoff, search_timeout)
-        swept = (box_stroke_mask(self.planner, push.box, push.forward, push.maximum_box_travel, self.contact_profile.stop_margin_m)
+        swept = (box_stroke_mask(self.planner, push.box, push.forward, push.distance, self.contact_profile.stop_margin_m)
                  if self.auto_face else None)
         self._retire_object_tracks({key}, 'post_push_box_unknown', after_push=True, swept_area=swept)
         self.trial_targets -= {key}

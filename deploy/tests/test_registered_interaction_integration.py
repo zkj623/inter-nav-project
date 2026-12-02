@@ -749,7 +749,8 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
     if frontier:
         # The survey covered this corridor, with measured walls around it.
         # Unknown space outside the building is not an observation target.
-        bottom, left = engine.planner.cell((-1.25, -2.65))
+        # The full-speed stroke and braking reserve run toward the bottom wall.
+        bottom, left = engine.planner.cell((-1.25, -3.15))
         top, right = engine.planner.cell((5.05, .95))
         room = np.s_[bottom:top+1, left:right+1]
         layers.observed[:] = False
@@ -920,7 +921,7 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
             if lid_only and engage_frame is None and engine.execution.active:
                 engage_frame = (i, now, boxes, recognition.freeze())
                 assert engine.interaction_command['phase'] == 'timed_push'
-                np.testing.assert_allclose(velocity, [engine.skill.timed_push.approach_speed, 0., 0.])
+                np.testing.assert_allclose(velocity, [.50, 0., 0.])
             if early_contact_tick:
                 assert engine.layers.last_scan < i and engine.contact_collision.last_scan < i
                 assert velocity[0] > 0. and engine.phase == 'timed_push'
@@ -979,15 +980,18 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
                 center[0] = max(center[0], pose[0] + .34*np.cos(yaw) + depth/2)
         assert not retry, (engine.result, engine.phase, engine.decision, engine.rejected_push_faces)
         assert engine.trial_report, (engine.result, engine.phase, engine.decision, pose, center)
-        expected = .40 * 4 / 3 if timed else TRIAL_DISTANCE_M
-        assert pinned.push_distance == pytest.approx(expected)
+        planned_distance = 1. if auto else (.40 * 4 / 3 if timed else TRIAL_DISTANCE_M)
+        assert pinned.push_distance == pytest.approx(planned_distance)
         if timed:
             assert engine.phase == 'post_push_reobserve' and engine.stroke_dispatched
             assert engine.trial_report['reason'] == 'timed_push_released'
             assert engine.trial_report['first_push']['displacement_m'] is None
             assert engine.trial_report['actual_push_distance_m'] is None
-            assert np.linalg.norm(engine.position[:2] - return_target) > expected - .03
-            assert center[0]-initial[0] >= expected - .03
+            timed_push = engine.trial_report['timed_push']
+            assert timed_push['stroke_seconds'] >= 2.
+            stroke_distance = timed_push['target_push_m']
+            assert np.linalg.norm(engine.position[:2] - return_target) > stroke_distance - .03
+            assert center[0]-initial[0] >= stroke_distance - .03
             assert pinned.box_id not in memory.locations() and pinned.box_id not in engine.layers.detected_boxes
             assert not engine.execution.active and engine.interaction_command is None
             # A repeated stopped scan cannot renew the old box or start ordinary motion.
@@ -996,7 +1000,7 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
         else:
             assert engine.trial_report['reason'] == 'first_push_observed'
             displacement = engine.trial_report['first_push']['displacement_m']
-            assert .02 <= displacement <= expected + .03
+            assert .02 <= displacement <= planned_distance + .03
             assert displacement == pytest.approx(center[0]-initial[0], abs=.008)
             assert not engine.stroke_dispatched and engine.phase == 'decide'
         assert contact_request
@@ -1098,19 +1102,20 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
             assert engage_frame[1] - 1e-9 <= sent['worker_at'] < engage_frame[1] + .099610656
             planned = next(p for t, p in packets if t == engage_frame[1])
             assert planned['velocity'][0] == pytest.approx(engine.trial_report['timed_push']['approach_speed_mps'])
-            assert sent['velocity'][0] == pytest.approx(min(planned['velocity'][0],
-                config['runtime']['control']['field_push_launch_speeds'][pinned.box_id]))
+            assert sent['velocity'][0] == pytest.approx(planned['velocity'][0])
         engine.push_speed_sent(sent['object_id'])
         assert engine.stroke_dispatched
         assert sent['object_id'] == pinned.box_id and sent['worker_at'] > confirmed['time_s']
-        launch_cap = (config['runtime']['control']['field_push_launch_speeds'][pinned.box_id]
+        launch_cap = (config['runtime']['control']['timed_push_speeds'][pinned.box_id]
                       if timed else field['contact_profile']['push_max_mps'])
         assert 0 < sent['velocity'][0] <= launch_cap
         assert any(t == sent['worker_at'] and np.array_equal(v, sent['velocity']) for t, v in moves)
         peak_forward = max(v[0] for t, v in moves if sent['worker_at'] <= t < stop_at)
         if timed:
             push = engine.trial_report['timed_push']
-            assert peak_forward == pytest.approx(max(push['approach_speed_mps'], push['speed_mps']))
+            assert push['approach_speed_mps'] == push['speed_mps'] == launch_cap
+            assert sent['velocity'][0] == pytest.approx(launch_cap)
+            assert peak_forward == pytest.approx(launch_cap)
         else:
             assert .10 <= peak_forward <= field['contact_profile']['push_max_mps']+1e-8
         if from_memory:

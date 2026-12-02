@@ -612,7 +612,7 @@ def test_auto_face_selects_each_side_and_reserves_the_field_stroke(direction):
     start = -1.8 * direction
     goal = start + 3*np.array([-direction[1], direction[0]])
     def select(free):
-        return planner.first_contact_plan(start, [box], {'B1'}, free, profile(), auto_push_speed=.50, goal=goal)
+        return planner.first_contact_plan(start, [box], {'B1'}, free, profile(), auto_push_speed=.25, goal=goal)
     free = planner.free.copy()
     # An obstacle beyond the parked box, inside the old braking reserve.
     extent = abs(direction) @ np.array(dims[:2])/2
@@ -661,7 +661,7 @@ def test_auto_face_can_open_a_route_without_clearing_the_original_corridor(box_y
     box = BoxState('B1', (0., box_y), dims, local_dimensions=dims, orientation=(1., 0., 0., 0.))
     start, goal = (-2., .025), (2., .025)
     plan = planner.first_contact_plan(start, [box], {box.id}, planner.free, profile(),
-                                      goal=goal, auto_push_speed=.50)
+                                      goal=goal, auto_push_speed=.25)
     np.testing.assert_allclose(plan.direction, (0., expected_y))
     if box_y == 0.:
         clearance = planner.clearance(box, plan.destination_xy)
@@ -697,7 +697,7 @@ def test_changing_only_the_goal_changes_the_push_face():
     box = BoxState('B1', (0., .33), dims, local_dimensions=dims, orientation=(1., 0., 0., 0.))
     for goal, expected in [((2., .025), (0., 1.)), ((-2., 2.3), (1., 0.))]:
         plan = planner.first_contact_plan((-2., .025), [box], {box.id}, planner.free, profile(),
-                                          goal=goal, auto_push_speed=.50)
+                                          goal=goal, auto_push_speed=.25)
         np.testing.assert_allclose(plan.direction, expected)
 
 
@@ -718,7 +718,7 @@ def test_auto_face_can_detour_around_parked_box_but_still_needs_route_to_goal():
 
     def select(boxes):
         return planner.first_contact_plan(start, boxes, {box.id}, planner.free, profile(),
-                                          goal=goal, auto_push_speed=.50,
+                                          goal=goal, auto_push_speed=.25,
                                           rejected_faces={box.id: [(1., 0.), (-1., 0.), (0., 1.)]})
 
     plan = select([box])

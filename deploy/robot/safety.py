@@ -165,6 +165,8 @@ class CommandGuard:
             # Only the first positive SDK tick of this segment may step up from rest.
             # Use the locally authorized box speed and the already bounded command.
             cap = self.config.get('field_push_launch_speeds', {}).get(contact['object_id'], 0.)
+            if contact['phase'] == 'timed_push':
+                cap = self.config.get('timed_push_speeds', {}).get(contact['object_id'], cap)
             if cap > 0. and np.linalg.norm(self.output[:2]) < self.config['stop_speed']:
                 delta[0] = max(delta[0], min(cap, self.velocity[0]) - self.output[0])
             self.launched_segment = contact['id']

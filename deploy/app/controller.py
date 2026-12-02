@@ -487,11 +487,13 @@ class NavigationController:
                         print(f"对齐通过，距箱面 {event['nose_gap_m']*100:.0f} 厘米，"
                               f"请求以 {event['approach_speed_mps']*100:.0f} 厘米/秒接近，"
                               f"最多接近 {event['approach_timeout_s']:.2f} 秒，"
-                              f"走完间隙后以最高 {event['speed_mps']*100:.0f} 厘米/秒"
+                              f"走完间隙后以 {event['speed_mps']*100:.0f} 厘米/秒"
                               f"直推 {event['stroke_seconds']:.2f} 秒。", flush=True)
                     if kind == 'timed_push_stroke_started':
                         print(f"里程计测得已走完箱前间隙，向前 {event['forward_travel_m']*100:.0f} 厘米，"
                               "开始定时直推。", flush=True)
+                    if kind == 'timed_push_elapsed':
+                        print(f"直推计时结束，控制器记录 {event['stroke_elapsed_s']:.2f} 秒。", flush=True)
                     if kind == 'timed_push_approach_timeout':
                         print(f"推箱接近超时，向前走了 {event['forward_travel_m']*100:.0f} 厘米，"
                               f"箱前间隙为 {event['nose_gap_m']*100:.0f} 厘米。", flush=True)

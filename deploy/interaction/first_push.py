@@ -14,13 +14,13 @@ from grutopia_extension.interactive_navigation.go2_voronoi_navigation import bod
 from deploy.robot.localization import rotation
 from .box_motion import ObservedBoxMotion
 from .collision import box_sweep_space
-from .execution import TIMED_PUSH_APPROACH_MAX_MPS
 from .exploration import PushContinuation
 from .motion import SdkNavigationMotion
 from .profile import ContactProfile
 
 TRIAL_DISTANCE_M = .10
 SHORT_END_PUSH_DISTANCE_M = .40 * 4 / 3
+MIN_TIMED_STROKE_SECONDS = 2.0
 # The field robot covered only 18 cm in 3.26 s with a 20 cm/s approach request.
 TIMED_PUSH_APPROACH_BUDGET_MPS = .05
 TRIAL_YAW_TOLERANCE = math.radians(15.)
@@ -101,7 +101,6 @@ class TimedFacePush:
     gap: float
     distance: float
     speed: float
-    approach_speed: float
     planned_at: float
     forward: np.ndarray
     max_duration: float
@@ -110,26 +109,22 @@ class TimedFacePush:
 
     @property
     def approach_seconds(self):
-        return self.gap / self.approach_speed
+        return self.gap / self.speed
 
     @property
     def approach_timeout(self):
-        budget_speed = min(TIMED_PUSH_APPROACH_BUDGET_MPS, self.approach_speed)
+        budget_speed = min(TIMED_PUSH_APPROACH_BUDGET_MPS, self.speed)
         return min(self.gap / budget_speed, max(0., self.max_duration - self.stroke_seconds))
 
     @property
     def stroke_seconds(self):
-        return self.distance / min(self.speed, TIMED_PUSH_APPROACH_MAX_MPS)
+        return self.distance / self.speed
 
     @property
     def duration(self):
         if self.face_reached_at is not None:
             return self.face_reached_at - self.sdk_started_at + self.stroke_seconds
         return self.approach_timeout + self.stroke_seconds
-
-    @property
-    def maximum_box_travel(self):
-        return self.speed * self.stroke_seconds
 
 
 def face_turn_profile(profile, navigation_yaw_limit):
@@ -191,21 +186,14 @@ def trial_push_speed(planner, box, direction, boxes, free, profile, push_distanc
 
 
 def timed_stroke_options(maximum, resolution):
-    # The route planner prefers the least displacement after trying the
-    # nominal stroke. The controller can traverse this same set in reverse.
+    # Try shorter displacements at half-cell increments after the nominal stroke.
     step = resolution / 2
     return [float(d) for d in np.arange(TRIAL_DISTANCE_M, maximum - 1e-6, step)]
 
 
-def timed_stroke_speed(distance, maximum_speed, profile, sweep_clear):
-    # A slower push needs less space beyond its endpoint to stop.
-    for speed in dict.fromkeys((maximum_speed, min(maximum_speed, TIMED_PUSH_APPROACH_MAX_MPS),
-                                min(maximum_speed, profile.push_max_mps),
-                                min(maximum_speed, profile.push_start_mps))):
-        reserve = profile.stopping_distance(speed, pushing=True, command_speed=speed)
-        if sweep_clear(distance * speed / min(speed, TIMED_PUSH_APPROACH_MAX_MPS) + reserve):
-            return speed
-    return None
+def timed_stroke_distance(distance, speed):
+    """Return the planned displacement at the requested speed for the entire stroke."""
+    return max(distance, MIN_TIMED_STROKE_SECONDS * speed)
 
 
 class RegisteredFacePlanner(SidePushPlanner):
@@ -284,22 +272,18 @@ class RegisteredFacePlanner(SidePushPlanner):
         return None
 
     def _exploration_stroke(self, routes, box, direction, extent, boxes, free, profile, field_speed):
-        # Prefer the field stroke when it achieves the same objective. A
-        # shorter stroke can leave a known goal accessible where parking the
-        # carton farther away would obstruct it again.
         frontier_option = None
-        def clear(sweep):
-            return box_stroke_clear(self, box, direction, boxes, free, profile, sweep)
-
-        for stroke in (SHORT_END_PUSH_DISTANCE_M, *timed_stroke_options(SHORT_END_PUSH_DISTANCE_M, self.resolution)):
-            speed = timed_stroke_speed(stroke, field_speed, profile, clear)
-            if speed is None:
+        braking = profile.stopping_distance(field_speed, pushing=True, command_speed=field_speed)
+        center = np.asarray(box.xy)
+        requested = (SHORT_END_PUSH_DISTANCE_M, *timed_stroke_options(SHORT_END_PUSH_DISTANCE_M, self.resolution))
+        for stroke in dict.fromkeys(timed_stroke_distance(distance, field_speed) for distance in requested):
+            if not box_stroke_clear(self, box, direction, boxes, free, profile, stroke + braking):
                 continue
-            destination = np.asarray(box.xy) + direction*stroke
+            destination = center + direction*stroke
             continuation = routes.after_push(box, destination, direction, extent, profile)
             if continuation is None:
                 continue
-            option = float(stroke), speed, destination, continuation
+            option = stroke, field_speed, destination, continuation
             if continuation.frontier_xy is None or not routes.goal_observed:
                 return option
             if frontier_option is None:
@@ -311,6 +295,9 @@ class RegisteredFacePlanner(SidePushPlanner):
                            exploration=None):
         """Choose a reachable face and check the route that its stroke would open."""
         timed = upper_end_goal is not None or auto_push_speed is not None
+        default_distance = SHORT_END_PUSH_DISTANCE_M if timed else TRIAL_DISTANCE_M
+        if auto_push_speed is not None:
+            default_distance = timed_stroke_distance(default_distance, auto_push_speed)
         if auto_push_speed is not None and exploration is None:
             if goal is None:
                 raise ValueError('Automatic face selection requires a navigation goal')
@@ -345,7 +332,7 @@ class RegisteredFacePlanner(SidePushPlanner):
                 if i in excluded:
                     continue
                 axis = i // 2
-                distance = SHORT_END_PUSH_DISTANCE_M if timed else TRIAL_DISTANCE_M
+                distance = default_distance
                 destination = center + direction*distance
                 extent = box.dimensions[axis] / 2
                 remaining_cost = None
@@ -822,8 +809,8 @@ class FirstPushSkill(PushAsideSkill):
             push = self.timed_push
             report['selected_push_speed_mps'] = push.speed
             report['timed_push'] = dict(nose_gap_m=push.gap, target_push_m=push.distance,
-                                        speed_mps=push.speed, maximum_box_travel_m=push.maximum_box_travel,
-                                        approach_speed_mps=push.approach_speed, duration_s=push.duration,
+                                        speed_mps=push.speed, maximum_box_travel_m=push.distance,
+                                        approach_speed_mps=push.speed, duration_s=push.duration,
                                         planned_at=push.planned_at, sdk_started_at=push.sdk_started_at,
                                         approach_seconds=push.approach_seconds,
                                         approach_timeout_s=push.approach_timeout, face_reached_at=push.face_reached_at,

@@ -198,8 +198,6 @@ def test_auto_face_reaches_goal_on_observed_route_without_contact(box_xy):
 
 
 def test_horizontal_carton_opens_the_lower_goal_after_reaching_the_upper_goal():
-    from deploy.interaction.first_push import SHORT_END_PUSH_DISTANCE_M
-
     cfg = load()
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     engine._include_map_bounds((-6., -6.), (6., 6.))
@@ -237,7 +235,7 @@ def test_horizontal_carton_opens_the_lower_goal_after_reaching_the_upper_goal():
     plan = engine.box_approach
     assert plan and engine.decision['reason'] == 'automatic_face_approach'
     np.testing.assert_allclose(plan.direction, (0., -1.))
-    assert plan.push_distance == pytest.approx(SHORT_END_PUSH_DISTANCE_M)
+    assert plan.push_distance == pytest.approx(1.)
     assert plan.approach_xy[1] > box.xy[1]
     parked = replace(box, xy=plan.destination_xy)
     stop_xy = np.asarray(parked.xy) - np.asarray(plan.direction)*(dims[1]/2 + engine.contact_profile.nose_offset_m)
@@ -297,8 +295,8 @@ def test_auto_face_explores_when_goal_is_unknown(layout, expected):
         assert engine.box_approach is None and not engine.execution.active
 
 
-def test_auto_face_shortens_stroke_when_parking_space_is_limited():
-    from deploy.interaction.first_push import SHORT_END_PUSH_DISTANCE_M, box_stroke_clear, trial_sweep_clear
+def test_auto_face_changes_face_if_the_full_speed_stroke_does_not_fit():
+    from deploy.interaction.first_push import trial_sweep_clear
 
     cfg = load()
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
@@ -316,10 +314,10 @@ def test_auto_face_shortens_stroke_when_parking_space_is_limited():
     engine.update(obs, 1., [box])
     plan = engine.box_approach
     assert plan and plan.continuation.frontier_xy is None
-    assert 0 < plan.push_distance < SHORT_END_PUSH_DISTANCE_M
+    np.testing.assert_allclose(plan.direction, [1., 0.])
+    assert plan.timed_speed_mps == .50 and plan.push_distance == pytest.approx(1.)
     profile = engine.contact_profile
-    assert plan.timed_speed_mps <= profile.push_max_mps
-    assert not box_stroke_clear(planner, box, plan.direction, [box], planner.free, profile, SHORT_END_PUSH_DISTANCE_M)
+    assert not trial_sweep_clear(planner, box, (0., -1.), [box], planner.free, profile, 1., speed=.50)
     assert trial_sweep_clear(planner, box, plan.direction, [box], planner.free, profile,
                              plan.push_distance, speed=plan.timed_speed_mps)
 
