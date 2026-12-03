@@ -141,7 +141,11 @@ def test_field_registration_uses_scoped_stroke_speed(tmp_path):
     field['timed_push_speed_mps'] = .25
     path.write_text(yaml.safe_dump(field))
     assert load(tmp_path, interaction_path=path)['runtime']['control']['timed_push_speeds']['box-1'] == .25
+    # The push request is bounded by the navigation/SDK forward limit (0.8).
     field['timed_push_speed_mps'] = .8
+    path.write_text(yaml.safe_dump(field))
+    assert load(tmp_path, interaction_path=path)['runtime']['control']['timed_push_speeds']['box-1'] == .8
+    field['timed_push_speed_mps'] = .85
     path.write_text(yaml.safe_dump(field))
     with pytest.raises(ValueError, match='timed_push_speed_mps'):
         load(tmp_path, interaction_path=path)

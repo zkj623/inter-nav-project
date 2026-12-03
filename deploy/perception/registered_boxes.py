@@ -156,6 +156,16 @@ def validate_tracking_config(config):
     return result
 
 
+class StaleScan(ValueError):
+    """A late but otherwise valid scan. Skip it; it neither renews nor revokes geometry.
+
+    Under Orin load the capture-to-fit latency regularly exceeds the age limit
+    for one or two frames. Treating that as an invalid upstream frame used to
+    clear the whole stationary window and revoke confirmed identities, so a
+    single hiccup restarted box confirmation from scratch.
+    """
+
+
 @dataclass(frozen=True)
 class _Scan:
     generation: int
@@ -190,10 +200,12 @@ class RegisteredScanReader:
         stamp = float(snapshot.lidar_at)
         age = now-stamp
         pose_age = now-float(snapshot.pose_at)
-        if not math.isfinite(age) or not stamp <= now < stamp+self.config['max_age_s']:
-            raise ValueError('LiDAR capture is stale, future or invalid')
-        if not math.isfinite(pose_age) or not float(snapshot.pose_at) <= now < float(snapshot.pose_at)+self.config['max_age_s']:
-            raise ValueError('LiDAR tracking requires fresh robot pose feedback')
+        if not math.isfinite(age) or not math.isfinite(pose_age) or stamp > now or float(snapshot.pose_at) > now:
+            raise ValueError('LiDAR capture is future or invalid')
+        if age >= self.config['max_age_s']:
+            raise StaleScan('LiDAR capture is stale')
+        if pose_age >= self.config['max_age_s']:
+            raise StaleScan('LiDAR tracking requires fresh robot pose feedback')
         frame_id = lidar['physics_step']
         if isinstance(frame_id, bool) or not isinstance(frame_id, (int, np.integer)) or frame_id < 0:
             raise ValueError('LiDAR physics_step must be a nonnegative source scan identifier')
@@ -468,6 +480,10 @@ class RegisteredBoxPerception:
         # observations cannot resurrect a queued fit from the old frame.
         try:
             frame = self._capture(snapshot, now)
+        except StaleScan:
+            # Late frame: no new geometry, but keep tracks and pending results.
+            frame = None
+            self.last_query_status = 'stale_lidar_skipped'
         except (KeyError, ValueError, TypeError) as exc:
             self.invalidate(str(exc))
             return (), self

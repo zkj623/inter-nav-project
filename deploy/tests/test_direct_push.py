@@ -1,0 +1,305 @@
+"""Align-then-push ("对齐即直推"): config, controllers, geometry and the engine hand-off."""
+import math
+from dataclasses import replace
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from deploy.app.config import load
+from deploy.app.navigation import NavigationEngine
+from deploy.interaction.config import DIRECT_PUSH_DEFAULTS, direct_push_settings
+from deploy.interaction.direct_push import DIRECT_SIDESTEP_SECONDS, DirectSidestep, DirectTurn, nose_landing
+from deploy.interaction.execution import FIELD_SIDESTEP_SECONDS
+from deploy.interaction.first_push import RegisteredFacePlanner, timed_stroke_distance
+from deploy.interaction.profile import ContactProfile
+from deploy.robot.safety import CommandGuard
+from deploy.tests.test_interaction_execution import profile
+from deploy.tests.test_online_navigation import observation
+from grutopia_extension.interactive_navigation.box_push_navigation import BoxState
+
+SETTINGS = {**DIRECT_PUSH_DEFAULTS, 'enabled': True}
+
+
+def field_profile():
+    """The measured Go2 contact profile from configs/go2_first_push.yaml."""
+    return ContactProfile.from_dict(load()['interaction']['contact_profile'])
+
+
+def box(xy=(1.2, 0.), yaw=0., dims=(.80, .30, .30)):
+    return BoxState('box-1', xy, dims, local_dimensions=dims,
+                    orientation=(math.cos(yaw/2), 0., 0., math.sin(yaw/2)), center_z=dims[2]/2)
+
+
+# -- configuration -----------------------------------------------------------------
+
+def test_release_config_enables_direct_push_with_a_stronger_timed_push():
+    cfg = load()
+    assert cfg['interaction']['direct_push']['enabled']
+    assert cfg['interaction']['direct_push']['ignore_collision']
+    assert cfg['interaction']['timed_push_speed_mps'] >= .5
+    assert cfg['runtime']['control']['timed_push_speeds']['box-1'] == cfg['interaction']['timed_push_speed_mps']
+
+
+@pytest.mark.parametrize('payload', [None, {'enabled': False}])
+def test_absent_or_disabled_direct_push_keeps_the_legacy_pipeline(payload):
+    assert direct_push_settings(payload, 'auto') is None
+
+
+@pytest.mark.parametrize('payload,face,match', [
+    ({'enabled': True, 'typo': 1}, 'auto', 'Unknown'),
+    ({'enabled': True}, None, 'first_push_face'),
+    ({'enabled': True, 'push_distance_m': 5.}, 'auto', 'push_distance_m'),
+    ({'enabled': True, 'min_push_distance_m': 1., 'push_distance_m': .5}, 'auto', 'exceeds'),
+    ({'enabled': True, 'yaw_tolerance_deg': 15., 'settled_yaw_tolerance_deg': 10.}, 'auto', 'contain'),
+    ({'enabled': 'yes'}, 'auto', 'boolean'),
+])
+def test_direct_push_settings_are_validated(payload, face, match):
+    with pytest.raises(ValueError, match=match):
+        direct_push_settings(payload, face)
+
+
+def test_engine_reads_direct_push_only_in_timed_face_mode():
+    cfg = load()
+    engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
+    assert engine.direct_push['enabled'] and engine.planner.direct_push is engine.direct_push
+    legacy = dict(cfg['interaction'], direct_push=None)
+    assert NavigationEngine(cfg['navigation'], legacy).direct_push is None
+
+
+# -- geometry ----------------------------------------------------------------------
+
+@pytest.mark.parametrize('offset', [0., .07, -.12])
+def test_nose_landing_measures_gap_and_signed_offset_on_the_selected_face(offset):
+    target = box()
+    nose = .34
+    position = np.array([1.2 - .40 - .50 - nose, offset, .3])
+    gap, landing, half_width, across = nose_landing(target, (1., 0.), position, 0., nose)
+    assert gap == pytest.approx(.50)
+    assert half_width == pytest.approx(.15)  # the 0.30 m end face
+    # Moving the robot by -landing along `across` centres the nose on the face.
+    shifted = position[:2] - landing * across
+    _, centred, _, _ = nose_landing(target, (1., 0.), np.r_[shifted, .3], 0., nose)
+    assert landing == pytest.approx(offset)
+    assert centred == pytest.approx(0., abs=1e-9)
+
+
+def test_nose_landing_reports_no_gap_when_facing_away():
+    gap, landing, *_ = nose_landing(box(), (1., 0.), np.array([0., 0., .3]), math.pi, .34)
+    assert gap == math.inf and landing == math.inf
+
+
+# -- controllers -------------------------------------------------------------------
+
+def simulate_turn(start, goal, settings=SETTINGS, lag=.25, steps=400, p=None):
+    """First-order Go2 yaw response with a writer ramp; returns the final status and heading."""
+    p = p or field_profile()
+    turn = DirectTurn(goal, settings, p, 0.)
+    heading, rate, dt = start, 0., .1
+    for i in range(steps):
+        now = i * dt
+        command, status, _ = turn.update(heading, rate, np.zeros(3), np.zeros(3), np.array([0., 0., rate]), 0., now)
+        if status is not None:
+            return status, heading, now
+        rate += (command[2] - rate) * min(1., dt / lag)
+        if abs(rate) < .02 and not command[2]:
+            rate = 0.
+        heading += rate * dt
+    return None, heading, now
+
+
+@pytest.mark.parametrize('slow_profile', [False, True])
+@pytest.mark.parametrize('start', [-1.4, -.3, .2, 1.0, 2.8])
+def test_direct_turn_settles_inside_the_accepted_band(start, slow_profile):
+    status, heading, _ = simulate_turn(start, 0., p=profile() if slow_profile else None)
+    assert status == 'done'
+    assert abs(heading) <= math.radians(SETTINGS['settled_yaw_tolerance_deg'])
+
+
+@pytest.mark.parametrize('error', [-.4, -.18, .2, 1.5])
+def test_direct_turn_requests_at_least_the_gait_effective_rate(error):
+    p = field_profile()
+    turn = DirectTurn(0., SETTINGS, p, 0.)
+    command, status, _ = turn.update(error, 0., np.zeros(3), np.zeros(3), np.zeros(3), 0., 0.)
+    assert status is None and command[:2].tolist() == [0., 0.]
+    assert SETTINGS['min_yaw_rps'] - 1e-9 <= abs(command[2]) <= p.max_yaw_rps + 1e-9
+    assert np.sign(command[2]) == -np.sign(error)
+    # A profile slower than the floor is never exceeded.
+    slow = DirectTurn(0., SETTINGS, profile(), 0.)
+    assert abs(slow.update(error, 0., np.zeros(3), np.zeros(3), np.zeros(3), 0., 0.)[0][2]) <= profile().max_yaw_rps
+
+
+def test_direct_turn_times_out_only_when_far_from_the_face():
+    turn = DirectTurn(0., SETTINGS, field_profile(), 0.)
+    late = SETTINGS['turn_timeout_s'] + .1
+    assert turn.update(math.radians(15.), 0., np.zeros(3), np.zeros(3), np.zeros(3), 0., late)[1] == 'done'
+    assert turn.update(math.radians(60.), 0., np.zeros(3), np.zeros(3), np.zeros(3), 0., late)[1] == 'timeout'
+
+
+@pytest.mark.parametrize('shift', [.12, -.20, .35])
+def test_direct_sidestep_is_a_pure_fixed_speed_stride_until_the_distance_is_covered(shift):
+    p = field_profile()
+    across = np.array([0., 1.])
+    step = DirectSidestep(shift, across, np.zeros(3), 0., SETTINGS, p, 0.)
+    position, velocity, dt, done = np.zeros(3), np.zeros(3), .05, False
+    for i in range(400):
+        command, done, _ = step.update(position, 0., velocity, np.zeros(3), 0., i * dt)
+        if done:
+            break
+        if np.any(command):
+            # Never a slowed, sway-only request: always the configured stride.
+            assert command[0] == 0. and command[2] == 0.
+            assert abs(command[1]) == pytest.approx(SETTINGS['lateral_speed_mps'])
+        velocity += (command - velocity) * min(1., dt / .15)  # gait lag and coast
+        if not np.any(command) and np.linalg.norm(velocity) < .01:
+            velocity[:] = 0.
+        position[:2] += velocity[:2] * dt
+    assert done
+    assert np.sign(position[1]) == np.sign(shift)
+    assert position[1] == pytest.approx(shift, abs=.07)
+
+
+# -- planner -----------------------------------------------------------------------
+
+def test_direct_strokes_plan_only_the_box_travel_longest_first():
+    p = profile()
+    planner = RegisteredFacePlanner(np.ones((40, 40), bool), [[-1, 1], [-1, 1]], resolution=.1)
+    legacy, braking = planner.stroke_requests(.6, p)
+    assert legacy[0] == pytest.approx(timed_stroke_distance(.40*4/3, .6)) and braking > .5
+    planner.direct_push = SETTINGS
+    strokes, reserve = planner.stroke_requests(.6, p)
+    assert strokes[0] == SETTINGS['push_distance_m'] and strokes == sorted(strokes, reverse=True)
+    assert min(strokes) >= SETTINGS['min_push_distance_m'] - 1e-9
+    assert reserve == p.stop_margin_m
+
+
+# -- SDK writer --------------------------------------------------------------------
+
+def guard():
+    cfg = load()
+    control = dict(cfg['runtime']['control'])
+    g = CommandGuard(control)
+    g.arm(10.)
+    return g
+
+
+def test_direct_sidestep_lease_survives_one_late_control_cycle():
+    g = guard()
+    assert g.submit((0., .30, 0.), 10., 10.35, 10., field_sidestep=True, sidestep_lease_s=DIRECT_SIDESTEP_SECONDS)
+    assert g.sidestep_until == pytest.approx(10. + DIRECT_SIDESTEP_SECONDS)
+    # 0.18 s later the legacy 0.16 s lease would already have zeroed the stride.
+    np.testing.assert_allclose(g.tick(10.18), [0., .30, 0.])
+    assert g.submit((0., .30, 0.), 10.2, 10.55, 10.2, field_sidestep=True)
+    assert g.sidestep_until == pytest.approx(10.2 + FIELD_SIDESTEP_SECONDS)
+
+
+@pytest.mark.parametrize('lease', [0., -1., float('nan'), True])
+def test_invalid_sidestep_lease_latches_the_writer_off(lease):
+    g = guard()
+    assert not g.submit((0., .30, 0.), 10., 10.35, 10., field_sidestep=True, sidestep_lease_s=lease)
+    assert g.reason == 'invalid_field_sidestep' and not g.armed
+
+
+# -- perception --------------------------------------------------------------------
+
+def test_late_window_scan_is_skipped_without_clearing_the_stationary_window():
+    from deploy.perception.registered_boxes import StaleScan
+    from deploy.perception.window_stream import WindowScanBuffer
+
+    class Reader:
+        def capture(self, snapshot, now, epoch):
+            raise StaleScan('LiDAR capture is stale')
+
+    buffer = WindowScanBuffer({'max_age_s': .35, 'stationary_window_s': 2.})
+    buffer.frames.append(('kept', 0.))
+    epoch = buffer.epoch
+    buffer.reader = Reader()
+    snapshot = SimpleNamespace(observation={'orientation': np.array([1., 0., 0., 0.])})
+    assert buffer.append(snapshot, 5.) is None
+    assert buffer.epoch == epoch and list(buffer.frames) == [('kept', 0.)]
+    assert buffer.max_gap >= .6
+
+
+# -- engine: turn -> align -> timed push --------------------------------------------
+
+def engine_at_face(offset=0., heading=0., gap=.45):
+    cfg = load()
+    engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
+    engine._include_map_bounds((-2., -2.), (4., 2.))
+    target = box(xy=(gap + engine.contact_profile.nose_offset_m + .40, 0.))
+    plan = SimpleNamespace(box_id='box-1', direction=(1., 0.), push_distance=.80, approach_xy=(0., 0.),
+                           initial_xy=target.xy)
+    engine.layers.detected_boxes = {'box-1': target}
+    engine.box_approach = plan
+    engine.status, engine.goal, engine.task_start = 'running', (4., 0., .3), (0., 0.)
+    engine.layers.decision = {}
+    engine.now = 10.
+    engine.position = np.array([0., offset, .3])
+    engine.heading = heading
+    engine.orientation = np.array([math.cos(heading/2), 0., 0., math.sin(heading/2)])
+    engine.tilt = 0.
+    engine.linear = engine.angular = np.zeros(3)
+    engine.full_motion_feedback = True
+    engine.observation = {'sensors': {}}
+    engine.phase, engine.box_turn_started = 'box_turn', 10.
+    return engine, plan
+
+
+def test_turn_then_push_without_any_face_review():
+    engine, plan = engine_at_face(heading=math.radians(4.))
+    # Settled inside the band: the turn finishes on the measured stop.
+    for i in range(20):
+        engine.now = 10. + .1 * i
+        np.testing.assert_array_equal(engine._approach_box_face(None), np.zeros(3))
+        if engine.phase != 'box_turn':
+            break
+    assert engine.phase == 'direct_align'
+    engine.now += .1
+    velocity = engine._approach_box_face(None)
+    assert engine.phase == 'timed_push'
+    push = engine.skill.timed_push
+    speed = engine.interaction['timed_push_speed_mps']
+    np.testing.assert_allclose(velocity, [speed, 0., 0.])
+    assert push.distance == pytest.approx(max(.80, SETTINGS['min_push_seconds'] * speed))
+    assert push.approach_timeout == pytest.approx(push.gap / SETTINGS['approach_budget_mps'])
+    events = [event['event'] for event in engine.events]
+    assert 'direct_push_start' in events and 'push_face_rejected' not in events
+
+
+def test_off_centre_nose_takes_one_fixed_speed_sidestep_then_pushes():
+    engine, plan = engine_at_face(offset=.13)  # 0.30 m face: nose must land within 0.12 m
+    engine.phase = 'direct_align'
+    command = engine._approach_box_face(None)
+    assert engine.direct_sidestep is not None and engine.field_sidestep
+    assert command[0] == 0. and command[2] == 0. and abs(command[1]) == pytest.approx(SETTINGS['lateral_speed_mps'])
+    # Pretend the stride centred the robot and it stopped.
+    engine.direct_sidestep = None
+    engine.position = np.array([0., .0, .3])
+    engine._approach_box_face(None)
+    assert engine.phase == 'timed_push'
+    assert engine.direct_corrections == 1
+
+
+def test_push_never_rejects_the_face_when_corrections_run_out():
+    engine, plan = engine_at_face(offset=.14)
+    engine.phase = 'direct_align'
+    engine.direct_corrections = SETTINGS['max_lateral_corrections']
+    engine._approach_box_face(None)
+    assert engine.phase == 'timed_push'
+    assert any(event['event'] == 'direct_push_off_centre' for event in engine.events)
+
+
+def test_direct_timed_push_keeps_pushing_after_the_approach_budget():
+    engine, plan = engine_at_face(heading=0.)
+    engine.phase = 'direct_align'
+    engine._approach_box_face(None)
+    push = engine.skill.timed_push
+    engine.push_speed_sent('box-1', interaction_id=engine.interaction_command['id'], worker_at=engine.now)
+    initial = push.duration
+    engine.now = push.sdk_started_at + push.approach_timeout + .05
+    engine.position = np.array([.05, 0., .3])  # pressing on the box: little odometry travel
+    command = engine._timed_push_step()
+    np.testing.assert_allclose(command, [push.speed, 0., 0.])
+    assert engine.status == 'running' and engine.phase == 'timed_push'
+    assert push.face_reached_at == pytest.approx(push.sdk_started_at + push.approach_timeout)
+    assert engine.interaction_command['forward_duration_s'] <= initial + 1e-9

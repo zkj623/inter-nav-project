@@ -9,7 +9,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from deploy.tests.scene_fixtures import SURVEYED_ROOM, fixed_box_config
+from deploy.tests.scene_fixtures import SURVEYED_ROOM, fixed_box_config, legacy_config
 from deploy.app.navigation import NavigationEngine
 from deploy.app.tasks import Tasks
 from deploy.perception.registered_boxes import RegisteredBoxPerception
@@ -713,9 +713,9 @@ def test_first_push_in_open_room_from_navigation_to_measured_result(from_memory,
     retry = face_mode == 'auto_retry'
     auto = timed and not upper_end
     if retry:
-        config = load(SURVEYED_ROOM, interaction_path=ROOT/'configs/interaction.yaml')
+        config = legacy_config(SURVEYED_ROOM, interaction_path=ROOT/'configs/interaction.yaml')
     else:
-        config = load() if auto else fixed_box_config()
+        config = legacy_config() if auto else fixed_box_config()
     field = config['interaction']
     if not timed:
         field = dict(field, first_push_face=None)

@@ -106,6 +106,7 @@ class TimedFacePush:
     max_duration: float
     sdk_started_at: float | None = None
     face_reached_at: float | None = None
+    approach_budget_mps: float = TIMED_PUSH_APPROACH_BUDGET_MPS
 
     @property
     def approach_seconds(self):
@@ -113,7 +114,7 @@ class TimedFacePush:
 
     @property
     def approach_timeout(self):
-        budget_speed = min(TIMED_PUSH_APPROACH_BUDGET_MPS, self.speed)
+        budget_speed = min(self.approach_budget_mps, self.speed)
         return min(self.gap / budget_speed, max(0., self.max_duration - self.stroke_seconds))
 
     @property
@@ -199,6 +200,27 @@ def timed_stroke_distance(distance, speed):
 class RegisteredFacePlanner(SidePushPlanner):
     """Check the registered rectangle, including its fit margin, at the measured yaw."""
 
+    # Validated interaction.direct_push settings, or None for the legacy pipeline.
+    direct_push = None
+
+    def stroke_requests(self, field_speed, profile):
+        """Box displacements to try for one face, and the free space kept beyond each.
+
+        Legacy timed pushes stretch every stroke to MIN_TIMED_STROKE_SECONDS at
+        the push speed (1.0 m at 0.5 m/s) and add the loaded braking distance
+        (~0.84 m), so a face needed ~1.9 m of free floor and most corridor
+        faces were rejected. Direct pushes plan only the box travel itself,
+        longest first, and ignore braking: the push is allowed to bump.
+        """
+        direct = self.direct_push
+        if direct is not None:
+            longest, shortest = direct['push_distance_m'], direct['min_push_distance_m']
+            strokes = [longest, *np.arange(longest - self.resolution / 2, shortest - 1e-6, -self.resolution / 2)]
+            return list(dict.fromkeys(round(float(s), 4) for s in strokes)), profile.stop_margin_m
+        braking = profile.stopping_distance(field_speed, pushing=True, command_speed=field_speed)
+        requested = (SHORT_END_PUSH_DISTANCE_M, *timed_stroke_options(SHORT_END_PUSH_DISTANCE_M, self.resolution))
+        return list(dict.fromkeys(timed_stroke_distance(distance, field_speed) for distance in requested)), braking
+
     @staticmethod
     def oriented_box(box):
         if box.orientation is None or box.local_dimensions is None:
@@ -273,11 +295,10 @@ class RegisteredFacePlanner(SidePushPlanner):
 
     def _exploration_stroke(self, routes, box, direction, extent, boxes, free, profile, field_speed):
         frontier_option = None
-        braking = profile.stopping_distance(field_speed, pushing=True, command_speed=field_speed)
         center = np.asarray(box.xy)
-        requested = (SHORT_END_PUSH_DISTANCE_M, *timed_stroke_options(SHORT_END_PUSH_DISTANCE_M, self.resolution))
-        for stroke in dict.fromkeys(timed_stroke_distance(distance, field_speed) for distance in requested):
-            if not box_stroke_clear(self, box, direction, boxes, free, profile, stroke + braking):
+        strokes, reserve = self.stroke_requests(field_speed, profile)
+        for stroke in strokes:
+            if not box_stroke_clear(self, box, direction, boxes, free, profile, stroke + reserve):
                 continue
             destination = center + direction*stroke
             continuation = routes.after_push(box, destination, direction, extent, profile)
@@ -296,7 +317,9 @@ class RegisteredFacePlanner(SidePushPlanner):
         """Choose a reachable face and check the route that its stroke would open."""
         timed = upper_end_goal is not None or auto_push_speed is not None
         default_distance = SHORT_END_PUSH_DISTANCE_M if timed else TRIAL_DISTANCE_M
-        if auto_push_speed is not None:
+        if timed and self.direct_push is not None:
+            default_distance = self.direct_push['push_distance_m']
+        elif auto_push_speed is not None:
             default_distance = timed_stroke_distance(default_distance, auto_push_speed)
         if auto_push_speed is not None and exploration is None:
             if goal is None:
@@ -372,9 +395,12 @@ class RegisteredFacePlanner(SidePushPlanner):
                 approach = center - direction*(extent + profile.nose_offset_m + PushAsideConfig.front_gap)
                 path = self.path(start, approach, boxes)
                 if timed:
+                    # Direct pushes turn without a sweep check, so a face is not
+                    # discarded just because the map predicts a tight turn.
                     approach, path = self._upper_turn_stage(start, boxes, free, profile, approach, direction, path,
                                                             tracked.local_dimensions[1-axis],
-                                                            require_turn=auto_push_speed is not None)
+                                                            require_turn=auto_push_speed is not None
+                                                            and self.direct_push is None)
                 if not path:
                     continue
                 score = self.length(start, path)
@@ -410,6 +436,10 @@ class RegisteredFacePlanner(SidePushPlanner):
         # the field robot for a 32 cm sidestep. All three gaps allow engagement.
         candidates = ((0., 0.), (0., .10), (0., .20), (-.10, 0.), (.10, 0.),
                       (-.20, 0.), (.20, 0.), (-MAX_SIDE_STAGE_OFFSET_M, 0.), (MAX_SIDE_STAGE_OFFSET_M, 0.))
+        if self.direct_push is not None and not excluded:
+            # Stay on the face centreline: an off-centre stage only trades a
+            # turn the map dislikes for a sidestep the real robot cannot make.
+            candidates = ((0., 0.), (0., .10), (0., .20))
         if excluded:
             # After a real gait stall, try arriving already within the face
             # band at different stand-offs before asking for another sidestep.

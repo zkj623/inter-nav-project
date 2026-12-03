@@ -81,7 +81,7 @@ class CommandGuard:
         return self.armed
 
     def submit(self, command, generated_at, expires_at, now, interaction=None, *, field_sidestep=False,
-               obstacle_expires_at=None):
+               obstacle_expires_at=None, sidestep_lease_s=None):
         if not self.armed:
             return False
         if not all(math.isfinite(v) for v in (generated_at, expires_at, now)):
@@ -109,11 +109,19 @@ class CommandGuard:
         if field_sidestep:
             cap = self.config.get('field_sidestep_max_mps')
             if (cap is None or interaction is not None or not is_lateral_stride(self.velocity)
-                    or (obstacle_expires_at is not None and not math.isfinite(obstacle_expires_at))):
+                    or (obstacle_expires_at is not None and not math.isfinite(obstacle_expires_at))
+                    or (sidestep_lease_s is not None and (isinstance(sidestep_lease_s, bool)
+                        or not isinstance(sidestep_lease_s, (int, float)) or not math.isfinite(sidestep_lease_s)
+                        or sidestep_lease_s <= 0.))):
                 self.stop('invalid_field_sidestep')
                 return False
             self.velocity = checked_velocity(self.velocity, dict(self.config['contact_limits'], max_vy=cap))
-            self.sidestep_until = generated_at + FIELD_SIDESTEP_SECONDS
+            # A planner-checked stride keeps the short legacy lease; a direct
+            # (unchecked) stride may ask for one control period more, never
+            # beyond the command TTL.
+            lease = (FIELD_SIDESTEP_SECONDS if sidestep_lease_s is None
+                     else min(float(sidestep_lease_s), self.config['command_ttl_s']))
+            self.sidestep_until = generated_at + lease
             if obstacle_expires_at is not None:
                 self.sidestep_until = min(self.sidestep_until, obstacle_expires_at)
         elif self.sidestep_until is not None:

@@ -11,7 +11,60 @@ from deploy.robot.world_boundary import WorldBoundary
 
 DEFAULTS = dict(source='registered_box_lidar', tracking_enabled=False, geometry_verified=False,
                 boxes=[], tracking={}, contact_profile=None, max_skill_seconds=180.,
-                registry_reference='', window_max_age_s=None, first_push=False, first_push_face=None, timed_push_speed_mps=None)
+                registry_reference='', window_max_age_s=None, first_push=False, first_push_face=None, timed_push_speed_mps=None,
+                direct_push=None)
+
+# "Align, then push": after the in-place turn (and at most a few lateral
+# corrections) start the timed push at once. No stopped-scan face review,
+# no landing re-checks, no map/boundary braking while pushing.
+DIRECT_PUSH_DEFAULTS = dict(
+    enabled=False,
+    push_distance_m=.80,          # planned box travel; the sweep check uses this, without a braking reserve
+    min_push_distance_m=.30,      # shortest stroke the face planner may fall back to
+    min_push_seconds=2.,          # the forward command lasts at least this long after the face is reached
+    approach_budget_mps=.10,      # time allowed to close the nose gap: gap / this speed
+    yaw_tolerance_deg=8.,         # turn until within this band, then brake
+    settled_yaw_tolerance_deg=12.,  # accept the settled heading inside this band
+    min_yaw_rps=.55,              # Go2 barely turns in place below ~0.5 rad/s
+    turn_timeout_s=15.,
+    lateral_speed_mps=.30,        # sidestep command; slower requests make Go2 sway without stepping
+    landing_margin_m=.03,         # the nose ray must hit the face at least this far inside its edge
+    max_lateral_corrections=2,
+    stage_arrival_m=.15,          # walking tolerance at the approach point
+    max_standoff_m=1.20,          # largest nose gap a push may start from
+    ignore_collision=True,        # no map/boundary checks during turn, sidestep and push
+)
+
+
+def direct_push_settings(payload, first_push_face):
+    """Validate the direct-push block; None when it is absent or disabled."""
+    if payload is None:
+        return None
+    if not isinstance(payload, dict) or set(payload) - set(DIRECT_PUSH_DEFAULTS):
+        raise ValueError('Unknown interaction.direct_push fields')
+    settings = {**DIRECT_PUSH_DEFAULTS, **payload}
+    for name in ('enabled', 'ignore_collision'):
+        if type(settings[name]) is not bool:
+            raise ValueError(f'interaction.direct_push.{name} must be boolean')
+    if not settings['enabled']:
+        return None
+    if first_push_face not in ('auto', 'upper_short_end'):
+        raise ValueError('interaction.direct_push requires first_push_face auto or upper_short_end')
+    bounds = dict(push_distance_m=(.15, 2.), min_push_distance_m=(.05, 2.), min_push_seconds=(0., 10.),
+                  approach_budget_mps=(.02, 1.), yaw_tolerance_deg=(1., 25.), settled_yaw_tolerance_deg=(1., 30.),
+                  min_yaw_rps=(.1, .9), turn_timeout_s=(2., 60.), lateral_speed_mps=(.1, .55),
+                  landing_margin_m=(0., .15), max_lateral_corrections=(0, 5), stage_arrival_m=(.05, .40),
+                  max_standoff_m=(.3, 2.))
+    for name, (low, high) in bounds.items():
+        value = settings[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:
+            raise ValueError(f'interaction.direct_push.{name} must be in [{low}, {high}]')
+        settings[name] = int(value) if name == 'max_lateral_corrections' else float(value)
+    if settings['min_push_distance_m'] > settings['push_distance_m']:
+        raise ValueError('interaction.direct_push.min_push_distance_m exceeds push_distance_m')
+    if settings['settled_yaw_tolerance_deg'] < settings['yaw_tolerance_deg']:
+        raise ValueError('interaction.direct_push.settled_yaw_tolerance_deg must contain yaw_tolerance_deg')
+    return settings
 
 
 def configure(config, payload, directory, *, registry_path=None):
@@ -31,6 +84,7 @@ def configure(config, payload, directory, *, registry_path=None):
         raise ValueError('first_push_face requires first_push mode and either auto or upper_short_end')
     if result['first_push_face'] is None:
         result['timed_push_speed_mps'] = None
+    result['direct_push'] = direct_push_settings(result['direct_push'], result['first_push_face'])
     window_age = result['window_max_age_s']
     if window_age is not None and (type(window_age) not in (int, float) or not .02 <= window_age <= .75):
         raise ValueError('interaction.window_max_age_s must be between .02 and .75 seconds')
@@ -105,7 +159,10 @@ def configure(config, payload, directory, *, registry_path=None):
             speed = result['timed_push_speed_mps']
             if speed is None:
                 speed = profile.push_max_mps
-            if type(speed) not in (float, int) or not 0. < speed <= min(.50, planner_limits['max_vx'], control['max_vx']):
+            # A timed push is the only motion allowed above the contact profile:
+            # Go2 pushes harder with a larger forward request. Navigation and
+            # SDK writer limits still bound it.
+            if type(speed) not in (float, int) or not 0. < speed <= min(planner_limits['max_vx'], control['max_vx']):
                 raise ValueError('timed_push_speed_mps exceeds the fixed-face or navigation speed limits')
             result['timed_push_speed_mps'] = speed
             ids = [row['id'] for row in result['boxes'] if row['push_allowed']]

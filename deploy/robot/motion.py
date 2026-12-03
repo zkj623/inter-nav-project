@@ -218,7 +218,8 @@ def _worker(pipe, robot, control, sdk_factory=UnitreeSport, test_mode=False):
                     accepted = guard.submit(packet['velocity'], packet['generated_at'], packet['expires_at'], now,
                                             interaction=packet.get('interaction'),
                                             field_sidestep=packet.get('field_sidestep', False),
-                                            obstacle_expires_at=packet.get('obstacle_expires_at'))
+                                            obstacle_expires_at=packet.get('obstacle_expires_at'),
+                                            sidestep_lease_s=packet.get('sidestep_lease_s'))
                     if packet.get('command_id') is not None:
                         state = getattr(sdk, 'state', None)
                         feedback = {}
@@ -427,12 +428,13 @@ class MotionProcess:
             return False
 
     def submit(self, velocity, generated_at, expires_at, *, interaction=None, field_sidestep=False,
-               obstacle_expires_at=None):
+               obstacle_expires_at=None, sidestep_lease_s=None):
         self._command_id += 1
         self.pipe.send({'op': 'velocity', 'velocity': list(velocity),
                         'generated_at': generated_at, 'expires_at': expires_at,
                         'command_id': self._command_id, 'interaction': interaction,
-                        'field_sidestep': field_sidestep, 'obstacle_expires_at': obstacle_expires_at})
+                        'field_sidestep': field_sidestep, 'obstacle_expires_at': obstacle_expires_at,
+                        'sidestep_lease_s': sidestep_lease_s})
         return self._command_id
 
     def stop(self, reason):

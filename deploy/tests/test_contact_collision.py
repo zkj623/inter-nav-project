@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from deploy.tests.scene_fixtures import SURVEYED_ROOM, fixed_box_config
+from deploy.tests.scene_fixtures import SURVEYED_ROOM, fixed_box_config, legacy_config
 from deploy.app.navigation import NavigationEngine
 from deploy.tests.test_online_navigation import config, observation
 from deploy.tests.test_interaction_execution import profile
@@ -79,8 +79,9 @@ def test_aligned_field_push_runs_until_sdk_timer_expires(motion, face_mode):
     from deploy.interaction.skill_backend import create_push_skill
     from deploy.tests.test_sdk_contact_profile import permission
 
-    cfg = load() if face_mode == 'auto' else fixed_box_config()
+    cfg = legacy_config() if face_mode == 'auto' else fixed_box_config()
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
+    speed = cfg['interaction']['timed_push_speed_mps']
     # Launch pose, face range, and time of the braking-grid veto in run 534084f4.
     box = BoxState('box-1', (1.295, -.825), (.30, .80, .30), local_dimensions=(.30, .80, .30),
                    orientation=(1., 0., 0., 0.), center_z=.15)
@@ -105,7 +106,7 @@ def test_aligned_field_push_runs_until_sdk_timer_expires(motion, face_mode):
         engine.planner.free[:] = engine.planner.box_free[:] = False
         engine.contact_collision.evidence.static_occupied[:] = True
         engine.contact_collision.points = np.array([[1.30, -.24, .17]])
-    np.testing.assert_allclose(engine._start_timed_push(ctx), [.50, 0., 0.])
+    np.testing.assert_allclose(engine._start_timed_push(ctx), [speed, 0., 0.])
     push = engine.skill.timed_push
     assert push.stroke_seconds == pytest.approx(2.0)
     assert not engine.stroke_dispatched
@@ -120,16 +121,16 @@ def test_aligned_field_push_runs_until_sdk_timer_expires(motion, face_mode):
 
     initial_duration = push.duration
     face_elapsed = push.approach_seconds + .30
-    np.testing.assert_allclose(step(face_elapsed-.01, 0.), [.50, 0., 0.])
+    np.testing.assert_allclose(step(face_elapsed-.01, 0.), [speed, 0., 0.])
     assert push.face_reached_at is None
     velocity = step(face_elapsed, push.gap + .001)
-    np.testing.assert_allclose(velocity, [.50, 0., 0.])
+    np.testing.assert_allclose(velocity, [speed, 0., 0.])
     assert push.face_reached_at == pytest.approx(push.sdk_started_at + face_elapsed)
     duration = engine.interaction_command['forward_duration_s']
     assert duration == pytest.approx(face_elapsed + push.stroke_seconds)
     assert duration < initial_duration
     travel = push.gap + (.001 if motion == 'slip' else push.distance + .01)
-    np.testing.assert_allclose(step(duration-.005, travel), [.50, 0., 0.])
+    np.testing.assert_allclose(step(duration-.005, travel), [speed, 0., 0.])
     np.testing.assert_allclose(step(duration+.001, travel), 0.)
     assert engine.phase == 'push_settle'
     done, = [event for event in engine.events if event.get('event') == 'timed_push_elapsed']
@@ -436,16 +437,19 @@ def test_auto_face_can_park_over_virtual_line_but_checks_real_exterior_returns()
 @pytest.mark.parametrize('depth, center_clearance, robot_fits', [(.80, .86, True), (.80, .46, False), (.30, .19, False)])
 def test_auto_push_preflight_applies_field_line_to_robot_at_end_of_stroke(depth, center_clearance, robot_fits):
     from deploy.app.config import ROOT, load
-    from deploy.interaction.first_push import SHORT_END_PUSH_DISTANCE_M
+    from deploy.interaction.first_push import SHORT_END_PUSH_DISTANCE_M, timed_stroke_distance
     from deploy.interaction.skill_backend import create_push_skill
     from deploy.tests.test_sdk_contact_profile import permission
 
-    cfg = load(SURVEYED_ROOM, interaction_path=ROOT/'configs/interaction.yaml')
+    cfg = legacy_config(SURVEYED_ROOM, interaction_path=ROOT/'configs/interaction.yaml')
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     engine.layers.observed[engine.layers.interior] = True
     engine.layers._bind_local()
     dims = (1.1-depth, depth, .30)
-    box = BoxState('box-1', (1.5, engine.world_boundary.y[0]+center_clearance), dims,
+    speed = cfg['interaction']['timed_push_speed_mps']
+    stroke = timed_stroke_distance(SHORT_END_PUSH_DISTANCE_M, speed)
+    # Clearances are for a 1.0 m stroke; a faster push travels further in the same time.
+    box = BoxState('box-1', (1.5, engine.world_boundary.y[0]+center_clearance+stroke-1.), dims,
                    local_dimensions=dims, orientation=(1., 0., 0., 0.), center_z=.15)
     plan = SimpleNamespace(box_id=box.id, direction=(0., -1.), push_distance=SHORT_END_PUSH_DISTANCE_M)
     engine.skill = create_push_skill(permission(object_id=box.id), plan, (0., 0.), (4., 0.),
@@ -462,7 +466,7 @@ def test_auto_push_preflight_applies_field_line_to_robot_at_end_of_stroke(depth,
     if robot_fits:
         assert engine.phase == 'timed_push' and velocity[0] > 0.
         assert engine.skill.timed_push.stroke_seconds == pytest.approx(2.0)
-        assert engine.skill.timed_push.distance == pytest.approx(1.)
+        assert engine.skill.timed_push.distance == pytest.approx(stroke)
     else:
         np.testing.assert_array_equal(velocity, np.zeros(3))
         assert not engine.execution.active and engine.events[-1]['reason'] == 'robot_push_outside_world_boundary'
@@ -475,7 +479,7 @@ def test_field_push_waits_for_the_odometry_gap_and_ignores_clouds(monkeypatch, r
     from deploy.interaction.skill_backend import create_push_skill
     from deploy.tests.test_sdk_contact_profile import permission
 
-    cfg = load()
+    cfg = legacy_config()
     cfg['interaction']['timed_push_speed_mps'] = speed
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     engine._include_map_bounds((-2., -2.), (4., 2.))
@@ -636,7 +640,7 @@ def test_field_box_can_slide_into_unknown_but_stops_for_obstacles(obstacle):
 def test_auto_face_treats_unknown_as_a_possible_continuation_only():
     from deploy.app.config import ROOT, load
 
-    cfg = load(SURVEYED_ROOM, interaction_path=ROOT/'configs/interaction.yaml')
+    cfg = legacy_config(SURVEYED_ROOM, interaction_path=ROOT/'configs/interaction.yaml')
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     layers, planner = engine.layers, engine.planner
     dims = (.30, .80, .30)

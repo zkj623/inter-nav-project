@@ -6,9 +6,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from deploy.tests.scene_fixtures import SURVEYED_ROOM, fixed_box_config
+from deploy.tests.scene_fixtures import SURVEYED_ROOM, fixed_box_config, legacy_config
 from deploy.app.config import load
 from deploy.app.navigation import NavigationEngine
+from deploy.interaction.first_push import timed_stroke_distance
 from grutopia_extension.interactive_navigation.box_push_navigation import BoxState
 from grutopia_extension.interactive_navigation.mapping import AStarMapPlanner
 
@@ -198,7 +199,7 @@ def test_auto_face_reaches_goal_on_observed_route_without_contact(box_xy):
 
 
 def test_horizontal_carton_opens_the_lower_goal_after_reaching_the_upper_goal():
-    cfg = load()
+    cfg = legacy_config()
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     engine._include_map_bounds((-6., -6.), (6., 6.))
     layers, planner = engine.layers, engine.planner
@@ -235,7 +236,8 @@ def test_horizontal_carton_opens_the_lower_goal_after_reaching_the_upper_goal():
     plan = engine.box_approach
     assert plan and engine.decision['reason'] == 'automatic_face_approach'
     np.testing.assert_allclose(plan.direction, (0., -1.))
-    assert plan.push_distance == pytest.approx(1.)
+    # Legacy timed strokes last MIN_TIMED_STROKE_SECONDS at the push speed.
+    assert plan.push_distance == pytest.approx(timed_stroke_distance(1., cfg['interaction']['timed_push_speed_mps']))
     assert plan.approach_xy[1] > box.xy[1]
     parked = replace(box, xy=plan.destination_xy)
     stop_xy = np.asarray(parked.xy) - np.asarray(plan.direction)*(dims[1]/2 + engine.contact_profile.nose_offset_m)
@@ -298,7 +300,7 @@ def test_auto_face_explores_when_goal_is_unknown(layout, expected):
 def test_auto_face_changes_face_if_the_full_speed_stroke_does_not_fit():
     from deploy.interaction.first_push import trial_sweep_clear
 
-    cfg = load()
+    cfg = legacy_config()
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     engine._include_map_bounds((-6., -6.), (6., 6.))
     layers, planner = engine.layers, engine.planner
@@ -315,9 +317,11 @@ def test_auto_face_changes_face_if_the_full_speed_stroke_does_not_fit():
     plan = engine.box_approach
     assert plan and plan.continuation.frontier_xy is None
     np.testing.assert_allclose(plan.direction, [1., 0.])
-    assert plan.timed_speed_mps == .50 and plan.push_distance == pytest.approx(1.)
+    speed = cfg['interaction']['timed_push_speed_mps']
+    stroke = timed_stroke_distance(1., speed)
+    assert plan.timed_speed_mps == speed and plan.push_distance == pytest.approx(stroke)
     profile = engine.contact_profile
-    assert not trial_sweep_clear(planner, box, (0., -1.), [box], planner.free, profile, 1., speed=.50)
+    assert not trial_sweep_clear(planner, box, (0., -1.), [box], planner.free, profile, stroke, speed=speed)
     assert trial_sweep_clear(planner, box, plan.direction, [box], planner.free, profile,
                              plan.push_distance, speed=plan.timed_speed_mps)
 

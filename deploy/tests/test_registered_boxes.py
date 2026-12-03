@@ -305,7 +305,7 @@ def test_pose_jump_and_expired_geometry_require_new_identity_confirmation():
         provider.close()
 
 
-@pytest.mark.parametrize('kind', ['future', 'stale', 'uncalibrated', 'frame', 'transform', 'nan', 'pose'])
+@pytest.mark.parametrize('kind', ['future', 'uncalibrated', 'frame', 'transform', 'nan'])
 def test_invalid_frame_revokes_current_geometry(kind):
     provider = engine()
     try:
@@ -313,14 +313,32 @@ def test_invalid_frame_revokes_current_geometry(kind):
         p = packet(3, .2)
         now = .2
         if kind == 'future': p.lidar_at = .21
-        if kind == 'stale': p.lidar_at = -.1
         if kind == 'uncalibrated': p.geometry_calibrated = False
         if kind == 'frame': p.planning_frame = 'odom'
         if kind == 'transform': p.coordinate_transform = {'source_frame': 'new_odom'}
         if kind == 'nan': p.observation['sensors']['lidar']['pointcloud'][0, 0] = np.nan
-        if kind == 'pose': p.pose_at = -.1
         assert provider.update(p, now)[0] == ()
         assert provider.permission('B1', now) is None
+    finally:
+        provider.close()
+
+
+@pytest.mark.parametrize('field', ['lidar_at', 'pose_at'])
+def test_late_frame_is_skipped_without_renewing_or_revoking(field):
+    # Orin load spikes delay single scans; one late frame must not drop a
+    # confirmed box, but it can never extend the last fresh fit either.
+    provider = engine()
+    try:
+        establish(provider)
+        lease = .1 + provider.config['max_age_s']
+        for now in (.2, .3, .4, .5):
+            p = packet(3, now)
+            setattr(p, field, now - .6)
+            boxes, _ = provider.update(p, now)
+            assert provider.last_query_status == 'stale_lidar_skipped'
+            alive = now < lease
+            assert len(boxes) == int(alive)
+            assert (provider.permission('B1', now) is not None) == alive
     finally:
         provider.close()
 

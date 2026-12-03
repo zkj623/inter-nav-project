@@ -4,6 +4,7 @@ import time
 from .config import check_task_inputs
 from .navigation import PlanningRequired
 from .tasks import BOX_SCAN_WAITS
+from deploy.interaction.direct_push import DIRECT_SIDESTEP_SECONDS
 from deploy.interaction.execution import TIMED_PUSH_PHASES, is_lateral_stride
 from deploy.robot.safety import check_observation
 
@@ -547,7 +548,8 @@ class NavigationController:
                 scan_deadline = snapshot.lidar_at + self.robot['max_data_age_s']
                 if engine.box_sidestep_control and not field_sidestep and any(velocity):
                     expires = min(expires, scan_deadline)
-                if (field_sidestep or engine.aligning_mapped_box or engine.box_sidestep_control) and dispatch_at >= scan_deadline:
+                if ((field_sidestep or engine.aligning_mapped_box or engine.box_sidestep_control)
+                        and dispatch_at >= scan_deadline and not engine.direct_alignment):
                     self.pause('box_alignment_obstacle_scan_stale')
                     return self.task_error
                 if expires <= dispatch_at:
@@ -585,7 +587,11 @@ class NavigationController:
                     options['interaction'] = interaction
                 elif field_sidestep:
                     options['field_sidestep'] = True
-                    options['obstacle_expires_at'] = scan_deadline
+                    if engine.direct_alignment:
+                        # Unchecked direct stride: hold it long enough for Go2 to step.
+                        options['sidestep_lease_s'] = DIRECT_SIDESTEP_SECONDS
+                    else:
+                        options['obstacle_expires_at'] = scan_deadline
                 command_id = self.motion.submit(velocity, now, expires, **options)
                 self.last_expires_at = expires
                 self.last_contact_source_deadline = (interaction['source_expires_at']

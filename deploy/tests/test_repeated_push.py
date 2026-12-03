@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 
 from deploy.app.config import load
+from deploy.tests.scene_fixtures import legacy_config
 from deploy.app.tasks import Tasks
 from deploy.interaction.config import tracking_config
 from deploy.perception.box_memory import BoxMapMemory
@@ -34,7 +35,7 @@ def carton_scan(origin, center, floor, lid, noise):
     (.12, 2, False), (1., 1, False), (.12, 2, True)
 ], ids=['still_blocked', 'route_clear', 'operator_pauses_second_stroke'])
 def test_pushes_only_as_needed_to_reach_original_goal(traction, expected_strokes, interrupt):
-    cfg = load()
+    cfg = legacy_config()
     nav, field = cfg['navigation'], cfg['interaction']
     memory = BoxMapMemory()
     tracker = RegisteredBoxPerception(tracking_config(field), synchronous=True, box_memory=memory)

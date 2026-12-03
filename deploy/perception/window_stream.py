@@ -8,11 +8,12 @@ from typing import Optional
 
 import numpy as np
 
-from .registered_boxes import RegisteredScanReader
+from .registered_boxes import RegisteredScanReader, StaleScan
 
 
 WINDOW = 1.
 DISCOVERY_HISTORY = 8.  # seconds of registered scans, for the first box location
+SCAN_GAP_S = .6  # missing-scan interval that restarts the stationary window
 
 
 @dataclass(frozen=True)
@@ -27,7 +28,9 @@ class ScanWindow:
 class WindowScanBuffer:
     def __init__(self, config):
         self.reader = RegisteredScanReader(config)
-        self.max_gap = config['max_age_s']
+        # A few dropped 10 Hz frames are not an outage; only a longer gap
+        # restarts the stationary window.
+        self.max_gap = max(config['max_age_s'], SCAN_GAP_S)
         self.history = config['stationary_window_s']
         self.frames = deque()
         self.keep_earlier = config.get('any_face_top', False)
@@ -57,6 +60,10 @@ class WindowScanBuffer:
                 raise ValueError('Window observation requires a valid robot orientation')
             w, x, y, z = q / np.linalg.norm(q)
             yaw = math.atan2(2*(w*z+x*y), 1-2*(y*y+z*z))
+        except StaleScan:
+            # One late frame must not discard seconds of stationary evidence.
+            # A real outage still clears the window through the scan_gap check.
+            return None
         except (KeyError, TypeError, ValueError) as exc:
             if self.error == str(exc):
                 return None

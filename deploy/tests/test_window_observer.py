@@ -267,8 +267,12 @@ def test_missing_expiry_and_reacquisition(monkeypatch):
     fixed_fit(monkeypatch)
     for i in range(31, 41):
         assert not sample(observer, i)['valid']
-    assert sample(observer, 41)['track_id'] != before['track_id']
-    assert sample(observer, 45)['invalid_reason'] == 'filling_window'
+    track = sample(observer, 41)['track_id']
+    assert track != before['track_id']
+    # A few dropped 10 Hz frames (0.4 s) keep the stationary window ...
+    assert sample(observer, 45)['track_id'] == track
+    # ... a real outage (>= SCAN_GAP_S) restarts it.
+    assert sample(observer, 52)['invalid_reason'] == 'filling_window'
 
 
 def test_duplicate_claims_and_old_surface_returns_are_invalid(monkeypatch):

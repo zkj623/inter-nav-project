@@ -247,8 +247,8 @@ def test_stationary_box_guidance_requires_independent_fits_before_replacing_stag
 def test_usable_pose_goes_straight_to_turn_and_blocked_stage_has_alternatives(reason):
     from deploy.app.config import ROOT, load
     from deploy.interaction.motion import SdkSidestep
-    from deploy.tests.scene_fixtures import SURVEYED_ROOM
-    cfg = load(SURVEYED_ROOM, interaction_path=ROOT/'configs/interaction.yaml')
+    from deploy.tests.scene_fixtures import SURVEYED_ROOM, legacy_config
+    cfg = legacy_config(SURVEYED_ROOM, interaction_path=ROOT/'configs/interaction.yaml')
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
     engine.set_goal((4., 0., .32), 0.)
     box = BoxState('box-1', (1.34, -.86), (.30, .80, .30), local_dimensions=(.30, .80, .30),
