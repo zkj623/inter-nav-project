@@ -10,6 +10,7 @@ from .safety import CommandGuard
 # Shared trial envelope; the worker enforces it even if the console misbehaves.
 TEST_MAX_DURATION_S = 2.
 TEST_SPEED_LIMITS = (.25, .03, .25)  # vx, vy, wz; lower device limits still apply
+STOP_UNCONFIRMED = 'Stop not confirmed; use verified robot-side intervention'
 
 
 class UnitreeSport:
@@ -70,15 +71,23 @@ class UnitreeSport:
         return (self.state.error_code in self.robot.get('sport_state_motion_codes', ())
                 and len(q) == 4 and all(math.isfinite(x) for x in q)
                 and abs(sum(float(x)**2 for x in q)-1.) < .1
-                and all(math.isfinite(float(x)) for x in self.state.velocity)
+                and len(self.state.velocity) == 3 and all(math.isfinite(float(x)) for x in self.state.velocity)
                 and math.isfinite(float(self.state.yaw_speed))
                 and 1-2*(q[1]**2+q[2]**2) >= math.cos(math.radians(self.control['max_tilt_degrees'])))
 
     def stopped(self, now):
         if not self.healthy(now):
             return False
-        speed = sum(float(v)**2 for v in self.state.velocity)**.5
-        return speed <= self.control['stop_speed'] and abs(self.state.yaw_speed) <= self.control['stop_yaw_speed']
+        state = self.state
+        vx, vy, vz = state.velocity
+        if 'stop_vertical_speed_mps' in self.robot:
+            speed = math.hypot(vx, vy)
+            if abs(vz) > self.robot['stop_vertical_speed_mps']:
+                return False
+        else:
+            speed = math.sqrt(vx*vx + vy*vy + vz*vz)
+        yaw_limit = self.robot.get('stop_yaw_speed_rps', self.control['stop_yaw_speed'])
+        return speed <= self.control['stop_speed'] and abs(state.yaw_speed) <= yaw_limit
 
     def stationary_feedback_time(self, now):
         return self.state_at if self.stopped(now) else None
@@ -192,8 +201,10 @@ def _worker(pipe, robot, control, sdk_factory=UnitreeSport, test_mode=False):
                     elif test_mode and not 0 < int(robot.get('takeover_button_mask', 0)) <= 65535:
                         report('rejected', 'Read remote keys and configure takeover_button_mask before testing motion', **reply)
                     elif not sdk.stopped(now):
-                        report('rejected', 'Need fresh telemetry and a stationary robot',
-                               telemetry=_telemetry(sdk, now), **reply)
+                        feedback = _telemetry(sdk, now)
+                        reason = ('SDK 机身或遥控反馈未就绪，请检查反馈时间和机身状态'
+                                  if not feedback['healthy'] else 'SDK 速度反馈未满足停稳条件')
+                        report('rejected', reason, telemetry=feedback, **reply)
                     elif getattr(sdk, 'takeover_held', False):
                         report('rejected', 'Release the takeover button before arming', **reply)
                     elif sdk.takeover:
@@ -324,10 +335,11 @@ def _worker(pipe, robot, control, sdk_factory=UnitreeSport, test_mode=False):
                     stationary_since = feedback_at
                 if stationary_since is not None and feedback_at-stationary_since >= control['stop_settle_s']:
                     stopping = None
-                    report('stopped', guard.reason, **evidence(now))
+                    report('stopped', guard.reason, confirmed_after_timeout=stop_fault_reported, **evidence(now))
                 elif now-stopping > control['stop_timeout_s']:
                     if not stop_fault_reported:
-                        report('fault', 'Stop not confirmed; use verified robot-side intervention', **evidence(now))
+                        facts = evidence(now) if test_mode else dict(telemetry=_telemetry(sdk, now))
+                        report('fault', STOP_UNCONFIRMED, stop_reason=guard.reason, **facts)
                         stop_fault_reported = True
                     # Do not claim handoff. Bounded exit cannot guarantee stop after network loss.
                     if quit_requested:

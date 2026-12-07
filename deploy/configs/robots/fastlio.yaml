@@ -34,6 +34,9 @@ sport_state_topic: rt/sportmodestate
 # SportModeState.error_code is not the SportClient RPC return code.
 # Only these device-specific state values may pass the telemetry state check.
 sport_state_motion_codes: [100]
+# SDK feedback at a standstill on this Go2. Horizontal speed uses runtime.stop_speed.
+stop_vertical_speed_mps: 0.04
+stop_yaw_speed_rps: 0.06
 low_state_topic: rt/lowstate
 # 2026-12-01 真机标定（证据: delivery/acceptance-deploy-20261201/）：
 # imu_topic 改为桥接输出 /bot1/imu（原生 /livox/imu 时间基不符且 sensors.py 要求单发布者）。

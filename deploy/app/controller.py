@@ -6,6 +6,7 @@ from .navigation import PlanningRequired
 from .tasks import BOX_SCAN_WAITS
 from deploy.interaction.direct_push import DIRECT_SIDESTEP_SECONDS
 from deploy.interaction.execution import TIMED_PUSH_PHASES, is_lateral_stride
+from deploy.robot.motion import STOP_UNCONFIRMED
 from deploy.robot.safety import check_observation
 
 
@@ -149,6 +150,13 @@ class NavigationController:
                 self.stop_confirmed = False
             elif state == 'stopped':
                 self.stop_confirmed = True
+                if event.get('confirmed_after_timeout'):
+                    if self.motion_error == STOP_UNCONFIRMED:
+                        self.motion_error = None
+                    if self.task_error == STOP_UNCONFIRMED:
+                        self.task_error = None
+                    if self.tasks.state == 'paused':
+                        print('已收到停稳确认。任务已暂停，现场确认后按 r 继续。', flush=True)
                 if planned:
                     self.planning_hold['stopped_at'] = event.get('worker_at', time.monotonic())
                     self.tasks.engine.interaction_stopped(self.planning_hold['stopped_at'])
@@ -162,6 +170,8 @@ class NavigationController:
             if state == 'fault':
                 self.motion_error = event['detail']
                 print(f"运动状态异常：{event['detail']}", flush=True)
+                if event.get('telemetry'):
+                    print(f"异常时反馈={event['telemetry']}", flush=True)
 
     def pause(self, reason):
         was_running = self.tasks.state == 'active' or self.planning_hold is not None

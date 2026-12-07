@@ -126,6 +126,18 @@ def test_missing_or_stale_observation_stops_once_and_requires_explicit_resume(co
     assert len(controller.motion.stops) == 1
 
 
+def test_late_stop_confirmation_updates_status_and_leaves_navigation_paused(control):
+    from deploy.robot.motion import STOP_UNCONFIRMED
+    controller, snapshot, _ = control
+    controller.operate('navigate', '1,0', snapshot, snapshot.captured_at)
+    controller.motion_events([dict(state='fault', detail=STOP_UNCONFIRMED)])
+    assert controller.task_error == STOP_UNCONFIRMED
+    controller.motion_events([dict(state='stopped', detail='planning_hold:12:global_decision',
+                                   confirmed_after_timeout=True)])
+    assert controller.stop_confirmed and controller.task_error is None and controller.motion_error is None
+    assert controller.tasks.state == 'paused' and controller.planning_hold is None
+
+
 def test_completion_is_recorded_once_even_if_motion_state_has_advanced(control):
     controller, snapshot, events = control
     controller.operate('navigate', '0,0', snapshot, snapshot.captured_at)

@@ -65,6 +65,20 @@ def test_allowed_state_is_not_itself_stationary_feedback():
     assert sdk.stationary_feedback_time(10.1) is None
 
 
+def test_fastlio_stationary_feedback_separates_body_bob_from_driving():
+    sdk = telemetry_only_sport()
+    sdk.state.velocity = [-.00592, .00274, -.02940]
+    sdk.state.yaw_speed = .01704
+    assert not sdk.stopped(10.1)
+    sdk.robot = load(robot_config='fastlio')['robot']
+    assert sdk.stopped(10.1)
+    sdk.state.yaw_speed = .05326
+    assert sdk.stopped(10.1)
+    for velocity, yaw in [([.03, .01, 0], 0), ([0, 0, .05], 0), ([0, 0, 0], .07)]:
+        sdk.state.velocity, sdk.state.yaw_speed = velocity, yaw
+        assert not sdk.stopped(10.1)
+
+
 @pytest.mark.parametrize('codes', [None, [], '100', [True], [100.0], [-1], [0x100000000]])
 def test_invalid_sport_state_configuration_is_rejected(tmp_path, codes):
     for name in ('robot', 'navigation', 'runtime', 'interaction', 'box', 'go2_first_push'):

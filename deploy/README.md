@@ -325,6 +325,7 @@ python run.py --diagnose --duration 10 --output /tmp/go2-diagnostic.json
 | `建图=False` | 若提示等待确认地面，保持机器人静止，让雷达看到一片地面；程序会用后续扫描自动重试。若提示雷达安装偏移未配置，检查 `robot.yaml` 的 `lidar_origin_offset_base_m`。 |
 | 目标被拒绝 | 检查坐标格式、目标处的实测障碍和终端给出的原因 |
 | `运动未启用` / `rejected` | SDK 反馈、网卡、机身状态和遥控接管状态 |
+| 停车确认超时 | FAST_LIO 这台 Go2 的 SDK 停稳条件为水平速度 ≤ 0.03 m/s、竖直速度 ≤ 0.04 m/s、偏航速度 ≤ 0.06 rad/s，持续 0.3 秒。异常时终端会打印速度和反馈年龄。超时后补到停稳确认，任务保持暂停，确认现场后可按 `r` 继续。 |
 | `control_deadline_missed` | 上一条速度指令实际到期，下一条尚未下发，Go2 会停车。常规指令默认最长有效 0.35 秒，所需观测的剩余有效时间更短时，以该时间为准。检查上一条 `command_requested.remaining_valid_s` 和 `command_discarded`。 |
 | `planning_hold:…:local_turn_search` | Go2 停稳后检查整个机身有没有转身空间。探索点走不通时，会试另一条路或换一个探索点。新点云确认可以起步后，继续前往输入的目标。 |
 | `decision_expired` / `command_timeout` | 记录中的观测年龄、规划耗时、命令时限和运动状态；查明原因后再恢复 |

@@ -107,6 +107,9 @@ def load(directory=None, *, robot_config=None, interaction_path=None):
     if result['robot']['map_frame'] == result['robot']['base_frame']:
         raise ValueError('map_frame and base_frame must differ')
     robot = result['robot']
+    for key in ('stop_vertical_speed_mps', 'stop_yaw_speed_rps'):
+        if key in robot and (type(robot[key]) not in (int, float) or robot[key] <= 0):
+            raise ValueError(f'robot.{key} must be positive')
     if robot.get('sensor_profile') != 'mid360s_lio':
         raise ValueError('robot.sensor_profile must be mid360s_lio for registered MID-360S scans')
     if robot.get('camera_mode', 'unavailable') != 'unavailable':
