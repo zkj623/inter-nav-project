@@ -7,12 +7,23 @@ class LocalGround:
         self.plane = None
         self.last_fit_xy = None
 
+    def _floor_z_at(self, xy):
+        if self.last_fit_xy is None or np.linalg.norm(xy - self.last_fit_xy) > 2.:
+            return None
+        return float(xy @ self.plane[:2] + self.plane[2])
+
+    def base_height(self, position):
+        """Vertical clearance at the current pose. Experiment Z=0 is the calibrated startup floor."""
+        floor_z = self._floor_z_at(np.asarray(position[:2]))
+        return float(position[2]) - (0. if floor_z is None else floor_z)
+
     def update(self, points, position):
         xy = np.asarray(position[:2])
-        if self.last_fit_xy is not None and np.linalg.norm(xy - self.last_fit_xy) > 2.:
+        reference = self._floor_z_at(xy)
+        if reference is None:
             # Sparse scans can reuse a nearby fit, but not one from another room.
             self.plane = self.last_fit_xy = None
-        reference = 0. if self.plane is None else xy @ self.plane[:2] + self.plane[2]
+            reference = 0.
         delta = points[:, :2] - xy
         radius = np.linalg.norm(delta, axis=1)
         near = ((radius >= .65) & (radius <= 4.) & (points[:, 2] < position[2] - .16)

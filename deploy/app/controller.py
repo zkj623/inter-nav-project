@@ -189,6 +189,15 @@ class NavigationController:
         self.session.event('task_result', result=result)
         print('导航已到达目标并停稳。' if result['success'] else f"导航失败：{result['reason']}", flush=True)
 
+    def _base_height(self, snapshot):
+        return self.tasks.engine.layers.local_ground.base_height(snapshot.observation['position'])
+
+    def _check_standing_height(self, snapshot):
+        height = self._base_height(snapshot)
+        minimum = self.navigation['safe_base_height']
+        if height < minimum:
+            raise ValueError(f'机器人机身高度不足，估计离地 {height*100:.1f} cm，要求 {minimum*100:g} cm')
+
     def operate(self, key, value, snapshot, now, *, deferred=False):
         """Only explicit goal intent, or its confirmed planning hold, can arm."""
         if not deferred:
@@ -213,8 +222,7 @@ class NavigationController:
             check_task_inputs(self.robot, snapshot)
             check_observation(snapshot, now, self.robot, self.control,
                               self.operating_map, camera=False, mapped_route=self.tasks.engine.layers.has_mapped_floor)
-            if snapshot.observation['position'][2] < self.navigation['safe_base_height']:
-                raise ValueError('机器人机身高度不足')
+            self._check_standing_height(snapshot)
             if key == 'navigate':
                 xy = tuple(float(item) for item in value.split(','))
                 if len(xy) != 2:
@@ -260,6 +268,8 @@ class NavigationController:
                 return
             print(f'导航准备完成，耗时 {preparation_duration*1000:.0f} ms；正在启用运动。', flush=True)
             self.motion_detail = ''
+            # Preparation can accept a new local floor from this snapshot.
+            self._check_standing_height(snapshot)
             armed = self.motion.arm()
             self.motion_events(self.motion.events())
             if not armed or self.motion.state != 'active':
@@ -333,8 +343,7 @@ class NavigationController:
             return False
         if self._control_stamp(snapshot) <= hold['prepared_at']:
             return True
-        if snapshot.observation['position'][2] < self.navigation['safe_base_height']:
-            raise ValueError('机器人机身高度不足，不能恢复导航')
+        self._check_standing_height(snapshot)
         # Revalidate the retained route against a new map/pose while disarmed.
         # This update may discover another planning need; no velocity is sent.
         self.tasks.activate_prepared(now)
@@ -367,6 +376,7 @@ class NavigationController:
         if finished >= valid_until:
             hold['prepared_at'] = finished
             return True
+        self._check_standing_height(snapshot)
         armed = self.motion.arm()
         self.motion_events(self.motion.events())
         if self.planning_hold is not hold or not armed or self.motion.state != 'active':
@@ -399,7 +409,7 @@ class NavigationController:
                 or min(snapshot.lidar_at, snapshot.pose_at) <= hold['stopped_at']
                 or not self.tasks.contact_scan_ready(snapshot, now)):
             return False
-        if snapshot.observation['position'][2] < self.navigation['safe_base_height']:
+        if self._base_height(snapshot) < self.navigation['safe_base_height']:
             self.pause('contact_scan_resume_low_height')
             return False
         armed = self.motion.arm()
@@ -423,7 +433,8 @@ class NavigationController:
                                   mapped_route=engine.allows_stale_lidar)
             else:
                 snapshot.require_fresh(now, self.robot['max_data_age_s'])
-            if (self.tasks.state == 'active' or self.planning_hold is not None) and snapshot.observation['position'][2] < self.navigation['fall_height']:
+            if ((self.tasks.state == 'active' or self.planning_hold is not None)
+                    and self._base_height(snapshot) < self.navigation['fall_height']):
                 raise ValueError('Robot below fall-height threshold')
             if (self.tasks.engine.phase == 'post_push_reobserve'
                     and now - snapshot.lidar_at >= self.robot['max_data_age_s']):

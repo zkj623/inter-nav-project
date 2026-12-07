@@ -2,6 +2,7 @@
 from dataclasses import replace
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from deploy.tests.scene_fixtures import SURVEYED_ROOM
@@ -83,6 +84,42 @@ def test_observe_never_arms_and_cancel_clears_task_without_losing_map(control):
     assert controller.tasks.result is None
     assert controller.tasks.engine.layers is retained
     assert controller.motion.stops == ['m']
+
+
+@pytest.mark.parametrize('floor_z, standing_z, can_start', [(-.068, .205, True), (.07, .24, False)])
+def test_navigation_height_gates_use_the_floor_under_the_robot(control, floor_z, standing_z, can_start):
+    controller, snapshot, _ = control
+    engine = controller.tasks.engine
+    x, y = np.meshgrid(np.arange(-2., 2.1, .25), np.arange(-2., 2.1, .25))
+    points = np.column_stack((x.ravel(), y.ravel(), np.full(x.size, floor_z)))
+    lidar = dict(snapshot.observation['sensors']['lidar'], physics_step=10, pointcloud=points)
+    obs = dict(snapshot.observation, position=np.array([0., 0., standing_z]), sensors={'lidar': lidar})
+    now = snapshot.captured_at + .12
+    sample = replace(snapshot, observation=obs, captured_at=now, pose_at=now, lidar_at=now)
+    controller.step(sample, now)
+    assert engine.layers.local_ground.base_height(obs['position']) == pytest.approx(standing_z-floor_z)
+    controller.operate('navigate', '1,0', sample, now)
+    if not can_start:
+        assert '17.0 cm' in controller.task_error and controller.motion.state == 'manual'
+        standing_z = floor_z + .27
+        sample = replace(sample, observation=dict(obs, position=np.array([0., 0., standing_z])))
+        controller.operate('navigate', '1,0', sample, now)
+    assert controller.tasks.state == 'active' and engine.goal[2] == standing_z
+    controller.operate('p', None, sample, now)
+    controller.motion.state = 'stopped'
+    controller.operate('r', None, sample, now)
+    assert controller.tasks.state == controller.motion.state == 'active'
+
+    # Across both floor offsets, 18 cm permits running and 14 cm must stop it.
+    for clearance in (.18, .14):
+        now += .01
+        lower = dict(obs, position=np.array([0., 0., floor_z + clearance]))
+        current = replace(sample, observation=lower, captured_at=now, pose_at=now)
+        controller.step(current, now)
+        if clearance > controller.navigation['fall_height']:
+            assert controller.tasks.state == 'active' and engine._stable_for_motion
+        else:
+            assert controller.tasks.state == 'paused' and 'fall-height' in controller.motion.stops[-1]
 
 
 def test_arm_rejection_keeps_task_paused_and_never_submits(control):

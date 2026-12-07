@@ -460,6 +460,11 @@ class NavigationEngine:
         return self.upper_short_end or self.auto_face
 
     @property
+    def _stable_for_motion(self):
+        return (self.tilt < 30.
+                and self.layers.local_ground.base_height(self.position) >= float(self.config.get('fall_height', .16)))
+
+    @property
     def mapped_route_control(self):
         """These phases track surveyed floor with odometry, including the approach to a box."""
         return (self.layers.has_mapped_floor and self.post_push_retreat is None
@@ -1854,7 +1859,7 @@ class NavigationEngine:
                            else source.get('latest_at'))
         context = SkillContext(
             self.now, self.position, self.heading, self.linear, float(self.angular[2]), self.tilt,
-            self.tilt < 30. and self.position[2] >= float(self.config.get('fall_height', .16)),
+            self._stable_for_motion,
             target, current_boxes, self._sidestep_planner or self.planner, self.layers, self.limiter, self.sub_reached,
             body_angular_velocity=self.angular, orientation=self.orientation, policy_command=None,
             contact_motion_check=self._check_contact_motion if self.contact_profile is not None else None,
@@ -2702,7 +2707,7 @@ class NavigationEngine:
         self.field_sidestep = False
         self.observe(observation, now, boxes, recognition, sidestep_only=self.box_sidestep_control)
         if self.phase in TIMED_PUSH_PHASES:
-            if self.tilt >= 30. or self.position[2] < float(self.config.get('fall_height', .16)):
+            if not self._stable_for_motion:
                 return self._finish(False, 'robot_unstable')
             return self._timed_push_step()
         self.planner.interactable_ids = frozenset(
@@ -2728,7 +2733,7 @@ class NavigationEngine:
             self.task_start = tuple(self.position[:2])
         if not self._inside_bounds(self.position) or not self.planner.valid_cell(self.planner.cell(self.position[:2])):
             return self._finish(False, 'robot_outside_map_bounds')
-        if self.tilt >= 30. or self.position[2] < float(self.config.get('fall_height', .16)):
+        if not self._stable_for_motion:
             return self._finish(False, 'robot_unstable')
         if self.execution.awaiting_stop:
             # A new decision must wait for the writer's stop confirmation.

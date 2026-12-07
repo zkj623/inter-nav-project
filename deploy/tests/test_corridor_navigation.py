@@ -100,6 +100,9 @@ def test_local_floor_keeps_low_obstacles_and_clips_free_rays_on_a_slope():
     engine.observe(sample.observation, sample.captured_at)
     layers = engine.layers
     np.testing.assert_allclose(layers.local_ground.plane, [.018, -.01, .055], atol=1e-8)
+    assert layers.local_ground.base_height((1., -.5, .31)) == pytest.approx(.31 - floor(1., -.5))
+    # Pose-only control can move beyond the supporting scan before another map update.
+    assert layers.local_ground.base_height((3., 0., .21)) == .21
     cells = tuple(np.array([engine.planner.cell(p) for p in targets]).T)
     np.testing.assert_array_equal(layers.measured_hit[cells], [False, True, True, False])
     assert layers.measured_hit.sum() == 2
@@ -122,6 +125,7 @@ def test_local_floor_keeps_low_obstacles_and_clips_free_rays_on_a_slope():
         if step == 2:
             np.testing.assert_allclose(layers.local_ground.plane, [.018, -.01, .055], atol=1e-8)
     assert layers.local_ground.plane is None
+    assert layers.local_ground.base_height((0., 0., .21)) == .21
 
 
 @pytest.mark.parametrize('xy', [(14.35, 13.25), (-14.35, -13.25)])
