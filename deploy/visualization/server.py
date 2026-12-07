@@ -7,6 +7,7 @@ import threading
 from urllib.parse import urlsplit
 
 from deploy.app.session import SessionClient
+from deploy.app.operator_input import handle_operator_post
 import requests
 
 
@@ -15,6 +16,9 @@ def make_server(frames, port, metadata=None):
     page = (directory / 'index.html').read_bytes()
 
     class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            handle_operator_post(self, getattr(frames, 'submit_operator', None))
+
         def do_GET(self):
             path = urlsplit(self.path).path
             if path == '/':
@@ -37,6 +41,7 @@ def make_server(frames, port, metadata=None):
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('X-Frame-Options', 'DENY')
             self.end_headers()
             try:
                 self.wfile.write(body)
@@ -61,7 +66,7 @@ def serve(args):
         for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             handlers[signum] = signal.signal(signum, lambda *_: stop.set())
         print(f'三图界面：http://127.0.0.1:{args.port}；数据来自 {args.source}', flush=True)
-        print('请先启动 run.py；view.py 不采集、不建图、不控制运动。', flush=True)
+        print('地图选点、继续和停止由 run.py 执行。', flush=True)
         print(f'笔记本 SSH 转发：ssh -L {args.port}:127.0.0.1:{args.port} go2', flush=True)
         while not stop.is_set():
             server.handle_request()

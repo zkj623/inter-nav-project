@@ -169,7 +169,7 @@ def run_live(args, config):
     from .keyboard import Keyboard
     from .session import Session
     from .observations import LiveObservations
-    from deploy.visualization.sources import SdkVideo
+    from deploy.visualization.sources import SdkPreview
     from deploy.robot.sensors import RosSensors
     from deploy.robot.motion import MotionProcess
     if args.allow_motion:
@@ -225,9 +225,9 @@ def run_live(args, config):
                 session.event('time_reference_initialized', **timebase.metadata)
                 print('时间参照已固定：共用启动收包偏差，额外预留 50 ms；无需单独运行 sync_time.py。'
                       '这是相对延迟监控，启动前已有的共同固定延迟仍未知。', flush=True)
-            if args.camera == 'sdk':
-                video = SdkVideo(session.frames, robot['network_interface'], 2.)
-            elif args.camera == 'none':
+            video = SdkPreview(session.frames, robot['network_interface'], 2., robot['low_state_topic'],
+                               camera=args.camera == 'sdk')
+            if args.camera == 'none':
                 session.frames.error('rgb', 'RGB preview disabled (--camera none)')
         # rclpy.init can replace SIGINT; restore coordinated shutdown after init.
         for signum in handlers:
@@ -301,7 +301,7 @@ def run_live(args, config):
             if args.demo and args.demo_seconds and now-started_at >= args.demo_seconds:
                 reason = 'demo_finished'
                 break
-            operation = keyboard.poll() if keyboard else None
+            operation = session.take_operator(keyboard.poll() if keyboard else None)
             if motion:
                 controller.motion_events(motion.events())
             sensor_read_started = time.monotonic()
@@ -338,6 +338,8 @@ def run_live(args, config):
                 continue
             observation_error = observation_error or step_error
             current_error = observations.last_error or observation_error
+            if motion and motion.state in ('fault', 'stop_error', 'rejected'):
+                current_error = controller.motion_detail or current_error
             publish_started = time.monotonic()
             session.update(snapshot, tasks, motion.state if motion else 'disabled', current_error,
                            decision_duration_s=controller.decision_duration_s, record_observation=False)

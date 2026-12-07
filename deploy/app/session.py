@@ -1,4 +1,4 @@
-"""run.py owns one bounded, read-only experiment feed; view/record are clients."""
+"""run.py publishes the experiment feed and consumes operator intent on its control loop."""
 from collections import deque
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -18,6 +18,7 @@ import requests
 
 from deploy.recording.recorder import pack, unpack, json_value, provenance
 from deploy.robot.observation import Snapshot
+from deploy.app.operator_input import OperatorError, handle_operator_post, parse_operator
 from deploy.perception.box_memory import BoxMapMemory
 from deploy.visualization.scene import SceneCapture
 from deploy.visualization.worker import process_frames
@@ -120,6 +121,8 @@ class Session:
         self.box_window = None
         self.box_memory = BoxMapMemory()
         self.status = {'state': 'starting', 'motion': 'disabled', 'mode': 'observe'}
+        self.pending_operator = None
+        self.operator_revision = 0
         self.heartbeat = time.monotonic()
         self.summary = None
         self.closing = False
@@ -340,6 +343,50 @@ class Session:
             return dict(session_id=self.info['session_id'], box_window=self._box_at(now),
                         finished=self.summary is not None, session_age=now-self.heartbeat)
 
+    def submit_operator(self, data):
+        key, value = parse_operator(data)
+        with self.lock:
+            now = time.monotonic()
+            if self.closing or data['session_id'] != self.info['session_id']:
+                raise OperatorError(409, '会话已切换或结束，请刷新')
+            if self.info['mode'] != 'live_motion_enabled':
+                raise OperatorError(403, '当前会话仅供观察')
+            if key != 'stop':
+                if data['revision'] != self.operator_revision:
+                    raise OperatorError(409, '任务操作已更新，请核对当前状态')
+                if self.pending_operator is not None or now - self.heartbeat > 2.:
+                    raise OperatorError(409, '主程序正在处理操作或等待更新')
+                if key == 'r' and (self.status['state'] != 'paused' or self.status['mode'] != 'navigate'):
+                    raise OperatorError(409, '没有可继续的暂停导航任务')
+                if key == 'navigate':
+                    if (not self.map.get('ready') or self.map.get('frame') != 'experiment'
+                            or self.map_at is None or now - self.map_at > 1.):
+                        raise OperatorError(409, '请等待实时地图')
+                    projection = self.map['projection']
+                    if not all(lo <= v <= hi for v, (lo, hi) in zip(data['xy'], (
+                            projection['x_limits'], projection['y_limits']))):
+                        raise OperatorError(400, '目标超出当前地图')
+            self.pending_operator = (key, value, now)
+            self.operator_revision += 1
+            return {'queued': key}
+
+    def take_operator(self, keyboard_operation):
+        with self.lock:
+            web = self.pending_operator
+            self.pending_operator = None
+            if keyboard_operation is not None:
+                self.operator_revision += 1
+            if web is None or (keyboard_operation and keyboard_operation[0] == 'q'):
+                return keyboard_operation
+            if web[0] == 'stop':
+                return web[:2]
+            if keyboard_operation is not None:
+                return keyboard_operation
+            if time.monotonic() - web[2] > 2.:
+                self._append_event(dict(event='operator_expired', key=web[0], at=time.monotonic()))
+                return None
+            return web[:2]
+
     def display(self, *, encoded=False):
         now = time.monotonic()
         with self.lock:
@@ -347,6 +394,7 @@ class Session:
                            stale=self.map_at is None or now-self.map_at > 1.)
             window = self._box_at(now)
             state = dict(self.status)
+            operator_revision = self.operator_revision
             age = now-self.heartbeat
             finished = self.summary is not None
             sequence = self.frame_id
@@ -363,7 +411,9 @@ class Session:
         payload = dict(frames, session_id=self.info['session_id'], sequence=sequence,
                        map=mapping, status=state, session_age=age, finished=finished, fps=5., performance=performance,
                        cloud_topic=self.info['config']['robot']['lidar_topic'], box_window=window,
-                       box_feed=window is not None)
+                       box_feed=window is not None, operator_revision=operator_revision,
+                       operator_enabled=self.info['mode'] == 'live_motion_enabled'
+                       and not finished and not self.closing)
         return encode_display(payload, cloud_json) if encoded else payload
 
     def batch(self, after_frame, after_event, after_observation=0):
@@ -388,6 +438,9 @@ class Session:
         session = self
 
         class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                handle_operator_post(self, session.submit_operator)
+
             def do_GET(self):
                 parsed = urlsplit(self.path)
                 try:
@@ -496,6 +549,17 @@ class SessionClient:
 
     def box_snapshot(self):
         return self.get('/api/box')
+
+    def submit_operator(self, data):
+        try:
+            response = self.http.post(self.url+'/api/operator', json=data, timeout=2., allow_redirects=False)
+            payload = response.json()
+        except (requests.RequestException, ValueError) as error:
+            raise OperatorError(503, '无法联系 run.py，请核对任务状态') from error
+        if response.status_code != 202:
+            raise OperatorError(response.status_code if 400 <= response.status_code < 600 else 502,
+                                payload.get('error', '操作未受理'))
+        return payload
 
     def close(self):
         self.http.close()

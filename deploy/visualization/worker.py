@@ -62,6 +62,8 @@ class FrameRenderer:
                  'kind': '累计建图点云' if scene['ready'] else '当前原始点云（未建图）'}
         w, x, y, z = snapshot.observation['orientation']
         pose = {'position': snapshot.observation['position'].tolist(),
+                'roll': float(np.arctan2(2*(w*x+y*z), 1-2*(x*x+y*y))),
+                'pitch': float(np.arcsin(np.clip(2*(w*y-z*x), -1., 1.))),
                 'yaw': float(np.arctan2(2*(w*z+x*y), 1-2*(y*y+z*z))),
                 'frame': snapshot.planning_frame, 'stamp': snapshot.pose_at, 'source_age': None}
         camera = snapshot.observation['sensors'].get('camera')

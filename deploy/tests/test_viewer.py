@@ -1,4 +1,4 @@
-"""Viewer contracts: stale/independent streams, ROS layouts, read-only HTTP."""
+"""Viewer contracts for independent streams, ROS layouts, and standalone demo HTTP."""
 import base64
 import json
 import threading
@@ -101,7 +101,7 @@ def test_jpeg_size_bound_and_invalid_input():
         jpeg_from_bgr(None)
 
 
-def test_actual_http_has_only_read_routes_and_explicit_demo():
+def test_standalone_demo_serves_frames_and_rejects_commands():
     frames = LatestFrames(demo=True)
     frames.cloud([[1, 2, 3]], 'demo_odom')
     server = make_server(frames, 0, {'fps': 5})
@@ -120,7 +120,7 @@ def test_actual_http_has_only_read_routes_and_explicit_demo():
             state = json.load(response)
             assert state['demo'] and state['rgb'] is None
             assert state['cloud']['points'] == [[1, 2, 3]]
-        for path, method, expected in [('/tags/overlay.js', 'GET', 404), ('/move', 'GET', 404), ('/api/frame', 'POST', 501), ('/../configs/robot.yaml', 'GET', 404)]:
+        for path, method, expected in [('/tags/overlay.js', 'GET', 404), ('/move', 'GET', 404), ('/api/frame', 'POST', 405), ('/api/operator', 'POST', 405), ('/../configs/robot.yaml', 'GET', 404)]:
             with pytest.raises(HTTPError) as exc:
                 urlopen(Request(url + path, method=method))
             assert exc.value.code == expected
@@ -165,6 +165,33 @@ def test_sdk_video_worker_decodes_image_or_reports_return_code(monkeypatch, code
         assert error is None and payload['stamp'] is None
         decoded = cv2.imdecode(np.frombuffer(base64.b64decode(payload['jpeg']), dtype=np.uint8), cv2.IMREAD_COLOR)
         assert decoded[0, 0, 1] > 240
+
+
+def test_battery_preview_works_with_camera_off_and_expires(monkeypatch):
+    import queue
+    import sys
+    from deploy.visualization.sources import _video_worker
+    stop = threading.Event()
+
+    class Subscriber:
+        def __init__(self, topic, message):
+            assert topic == 'rt/lowstate'
+
+        def Init(self, receive, _depth):
+            receive(Message(bms_state=Message(soc=63), power_v=29.4))
+            stop.set()
+
+    monkeypatch.setitem(sys.modules, 'unitree_sdk2py.core.channel', Message(
+        ChannelFactoryInitialize=lambda *args: None, ChannelSubscriber=Subscriber))
+    monkeypatch.setitem(sys.modules, 'unitree_sdk2py.idl.unitree_go.msg.dds_', Message(LowState_=object))
+    output, battery = queue.Queue(), queue.Queue()
+    _video_worker(output, stop, 'eth0', 2, battery, 'rt/lowstate', camera=False)
+    received, payload, error = battery.get_nowait()
+    assert error is None and output.empty() and payload == {'percent': 63, 'voltage': 29.4}
+    frames = LatestFrames(stale_after=1.)
+    frames.put('battery', payload, received)
+    assert not frames.snapshot(received)['battery']['stale']
+    assert frames.snapshot(received+2.)['battery']['stale']
 
 
 def test_view_exit_closes_client_without_stopping_run(monkeypatch):

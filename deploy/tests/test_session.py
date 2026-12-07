@@ -16,7 +16,7 @@ import requests
 
 from deploy.app.config import load, REPO
 from deploy.app.demo import DemoSensors
-from deploy.app.session import Session, decode_packet
+from deploy.app.session import Session, SessionClient, decode_packet
 from deploy.app.tasks import Tasks
 from deploy.recording.replay import snapshots
 from deploy.visualization.scene import SceneCapture, render_map, display_points
@@ -62,6 +62,54 @@ def test_scene_uses_actual_masks_and_does_not_modify_planner(session):
     assert scene['observed'].any()  # detached copy, not a moving rendering target
     image = render_map(scene)
     assert image.shape == (720, 1280, 3)
+
+
+def test_view_controls_reach_the_owner_and_stop_supersedes_other_intent(session):
+    from deploy.visualization.server import make_server
+
+    client = SessionClient(session.url)
+    viewer = make_server(client, 0)
+    thread = threading.Thread(target=viewer.serve_forever, daemon=True)
+    thread.start()
+    url = f'http://127.0.0.1:{viewer.server_port}/api/operator'
+    identity = session.info['session_id']
+
+    def post(action, *, headers=None, **fields):
+        return requests.post(url, json={'session_id': identity, 'action': action, **fields},
+                             headers=headers, timeout=2).status_code
+
+    try:
+        assert post('stop') == 403
+        session.info['mode'] = 'live_motion_enabled'
+        session.set_status('paused', 'navigate', 'stopped')
+        assert post('navigate', revision=0, xy=[1, 2]) == 409  # No calibrated map.
+        session.map = dict(ready=True, frame='experiment', projection=dict(x_limits=[-3, 3], y_limits=[-4, 4]))
+        session.map_at = time.monotonic()
+        assert post('navigate', revision=0, xy=[0, 5]) == 400
+        assert post('navigate', revision=0, xy=[1, 2], headers={'Origin': 'http://elsewhere'}) == 403
+        assert post('navigate', revision=0, xy=[1, 2]) == 202
+        assert session.take_operator(None) == ('navigate', '1,2')
+        assert post('r', revision=0) == 409
+        assert post('r', revision=1) == 202
+        assert session.take_operator(None) == ('r', None)
+        session.set_status('active', 'navigate', 'active')
+        assert post('r', revision=2) == 409
+        session.map_at = time.monotonic()
+        assert post('navigate', revision=2, xy=[-1, 1]) == 202
+        session.heartbeat -= 3
+        session.map_at -= 3
+        assert post('stop', session_id='previous-session') == 409
+        assert post('stop') == 202
+        assert session.take_operator(('navigate', '1,1')) == ('stop', None)
+        assert session.take_operator(None) is None
+        assert post('navigate', revision=2, xy=[0, 0]) == 409
+        session.set_status('observe', 'observe', 'stopped')
+        assert post('navigate', revision=session.operator_revision, xy=[0, 0]) == 409
+    finally:
+        viewer.shutdown()
+        viewer.server_close()
+        thread.join(timeout=2)
+        client.close()
 
 
 def test_unverified_geometry_does_not_invent_map(session):
@@ -135,8 +183,7 @@ def test_packets_keep_raw_observations_and_count_evicted_frames(session):
     np.testing.assert_array_equal(np.round(scene['points'].astype(float), 3),
                                   session.display()['cloud']['points'])
     assert session.display()['session_id'] == batch['info']['session_id']
-    # Every network endpoint is read-only.
-    assert requests.post(session.url+'/api/record').status_code == 501
+    assert requests.post(session.url+'/api/record').status_code == 405
     assert requests.get(session.url+'/api/record?frame=-1').status_code == 400
 
 

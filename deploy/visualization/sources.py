@@ -1,4 +1,4 @@
-"""Preview buffers and SDK camera worker, owned only by run.py."""
+"""Preview buffers and the SDK camera and battery worker, owned by run.py."""
 import base64
 import multiprocessing as mp
 import queue
@@ -28,7 +28,7 @@ class LatestFrames:
     def __init__(self, max_points=12000, stale_after=.4, demo=False):
         self.lock = threading.Lock()
         self.max_points, self.stale_after, self.demo = max_points, stale_after, demo
-        self.streams = {name: None for name in ('cloud', 'pose', 'rgb')}
+        self.streams = {name: None for name in ('cloud', 'pose', 'rgb', 'battery')}
         self.errors = {}
 
     def error(self, name, error):
@@ -107,12 +107,42 @@ def _offer_latest(output, item):
             pass
 
 
-def _video_worker(output, stop, interface, fps):
+def _battery_subscription(topic, output):
+    from unitree_sdk2py.core.channel import ChannelSubscriber
+    from unitree_sdk2py.idl.unitree_go.msg.dds_ import LowState_
+    last = -float('inf')
+
+    def receive(state):
+        nonlocal last
+        now = time.monotonic()
+        if now - last < .5:
+            return
+        last = now
+        percent, voltage = state.bms_state.soc, float(state.power_v)
+        payload = {'percent': int(percent) if 0 <= percent <= 100 else None,
+                   'voltage': voltage if np.isfinite(voltage) and voltage > 0 else None}
+        _offer_latest(output, (now, payload, None))
+
+    subscriber = ChannelSubscriber(topic, LowState_)
+    subscriber.Init(receive, 1)
+    return subscriber
+
+
+def _video_worker(output, stop, interface, fps, battery_output=None, battery_topic=None, camera=True):
     # Spawn isolates the SDK's DDS runtime from ROS Foxy's DDS libraries.
+    subscriber = None
     try:
         from unitree_sdk2py.core.channel import ChannelFactoryInitialize
-        from unitree_sdk2py.go2.video.video_client import VideoClient
         ChannelFactoryInitialize(0, interface)
+        if battery_output is not None:
+            try:
+                subscriber = _battery_subscription(battery_topic, battery_output)
+            except Exception as error:
+                _offer_latest(battery_output, (time.monotonic(), None, str(error)))
+        if not camera:
+            stop.wait()
+            return
+        from unitree_sdk2py.go2.video.video_client import VideoClient
         client = VideoClient()
         client.SetTimeout(1.)
         client.Init()
@@ -131,15 +161,24 @@ def _video_worker(output, stop, interface, fps):
                 _offer_latest(output, (time.monotonic(), None, str(error)))
             stop.wait(max(0., 1 / fps - (time.monotonic() - started)))
     except Exception as error:
-        _offer_latest(output, (time.monotonic(), None, f'{type(error).__name__}: {error}'))
+        failure = (time.monotonic(), None, f'{type(error).__name__}: {error}')
+        if camera:
+            _offer_latest(output, failure)
+        if subscriber is not None:
+            stop.wait()  # Keep independent LowState feedback when camera initialization fails.
+        elif battery_output is not None:
+            _offer_latest(battery_output, failure)
 
 
-class SdkVideo:
-    def __init__(self, frames, interface, fps):
+class SdkPreview:
+    def __init__(self, frames, interface, fps, battery_topic, *, camera):
         self.frames = frames
+        self.camera = camera
         ctx = mp.get_context('spawn')
         self.output, self.stop = ctx.Queue(maxsize=1), ctx.Event()
-        self.process = ctx.Process(target=_video_worker, args=(self.output, self.stop, interface, fps), daemon=True)
+        self.battery = ctx.Queue(maxsize=1)
+        self.process = ctx.Process(target=_video_worker, args=(self.output, self.stop, interface, fps,
+                                   self.battery, battery_topic, camera), daemon=True)
         self.process.start()
         self.thread = threading.Thread(target=self.collect, daemon=True)
         self.thread.start()
@@ -147,12 +186,25 @@ class SdkVideo:
     def collect(self):
         while not self.stop.is_set():
             try:
+                received, payload, error = self.battery.get_nowait()
+                if error:
+                    self.frames.error('battery', error)
+                else:
+                    self.frames.put('battery', payload, received)
+            except queue.Empty:
+                pass
+            try:
                 received, payload, error = self.output.get(timeout=.2)
             except queue.Empty:
-                if not self.process.is_alive():
-                    if 'rgb' not in self.frames.snapshot()['errors']:
+                if not self.process.is_alive() and not self.stop.is_set():
+                    errors = self.frames.snapshot()['errors']
+                    if 'battery' not in errors:
+                        self.frames.error('battery', '电池状态订阅已断开')
+                    if self.camera and 'rgb' not in errors:
                         self.frames.error('rgb', 'Camera worker stopped; check SDK installation and video service')
                     return
+                continue
+            if not self.camera:
                 continue
             if error:
                 self.frames.error('rgb', error)
@@ -167,3 +219,4 @@ class SdkVideo:
             self.process.join(timeout=1)
         self.thread.join(timeout=1)
         self.output.close()
+        self.battery.close()

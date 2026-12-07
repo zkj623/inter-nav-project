@@ -8,8 +8,9 @@
 *{box-sizing:border-box}html{width:100%;min-height:100%}body{margin:0;padding:16px;min-height:100vh}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
 .panel{min-width:0;display:flex;flex-direction:column;border:1px solid #d4dadd;border-radius:6px;background:#fff;overflow:hidden}
-.panel.expanded{grid-column:1/-1}.panel:first-child{order:3;grid-column:1/-1}.panel:first-child .viewport{height:180px;aspect-ratio:auto;background:#f3f5f6}
+.panel.expanded{grid-column:1/-1}
 .panelhead{padding:10px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid #e6eaec}h2{font-size:14px;font-weight:600;margin:0}
+.grid>.panel>.panelhead{min-height:51px}
 .viewport{position:relative;aspect-ratio:16/9;background:#f9f9f9;overflow:hidden}
 .viewport canvas,.viewport img{position:absolute;inset:0;width:100%;height:100%;display:block}.viewport canvas{touch-action:none;cursor:grab}.viewport img{object-fit:contain;display:none}
 #boxMap{pointer-events:none;cursor:default}.box-key{display:inline-block;width:15px;height:9px;margin-right:4px;border:2px solid #006e63}
@@ -19,28 +20,43 @@
 button{border:1px solid #cbd4da;background:#fff;color:#405461;padding:4px 10px;border-radius:4px;cursor:pointer}button:hover,button[aria-pressed="true"]{background:#e7f0f6;border-color:#87a8be;color:#174d70}
 .legend{padding:8px 12px;color:#657580;font-size:12px}.legend span{white-space:nowrap;margin-right:10px}
 .dot{display:inline-block;width:8px;height:8px;margin-right:4px;background:var(--color)}
-.status{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 2px 0;color:#596b78;font-size:12px}
-#demo,#viewMode,#errors{color:#955017}#viewMode:empty,#errors:empty{display:none}#viewMode{font-size:12px;padding:6px 12px 0}
-#errors{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:8px;font-size:12px}
-#interaction,#windowInteraction{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#405461;margin:8px 0}#interaction:empty,#windowInteraction:empty{display:none}
+[hidden]{display:none!important}
+.overview{--rgb-ratio:1.77778;--camera-height:clamp(130px,11vw,180px);display:grid;grid-column:1/-1;grid-template-columns:minmax(175px,1.1fr) minmax(150px,.95fr) minmax(200px,1.3fr) minmax(120px,.65fr) auto;gap:12px;align-items:start}
+.info{align-self:stretch;padding:12px 14px;gap:8px}.info h2{color:#344b56}.info dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:4px 12px}.info dt,.muted,summary{color:#64747e}.info dd{margin:0;text-align:right;overflow-wrap:anywhere}
+.info dd,.value,#goalXY{font-variant-numeric:tabular-nums}.value{font-size:24px;font-weight:650;line-height:1.2}
+.small{font-size:12px}.info details{margin-top:2px}summary{cursor:pointer}
+.camera{justify-self:end;width:calc(var(--camera-height)*var(--rgb-ratio) + 2px);max-width:min(360px,100%)}.camera .viewport{aspect-ratio:var(--rgb-ratio);background:#f3f5f6}
+#demo,#viewMode,#errors{color:#955017}#viewMode:empty,#errors:empty,#demo:empty{display:none}#viewMode{font-size:12px;padding:6px 12px 0}
+#errors,#boxSummary,#interaction,#windowInteraction{white-space:pre-line;overflow-wrap:anywhere}.diagnostics{max-height:190px;overflow:auto;font-size:12px}
+#mapViewport.can-pick{cursor:crosshair}
+.actions{padding:9px 12px;border-top:1px solid #e6eaec;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.actions span{flex:1 1 170px;font-size:12px}
+button:disabled{opacity:.5;cursor:default}button:focus-visible,summary:focus-visible{outline:2px solid #307ba1;outline-offset:2px}
+#go:enabled{background:#235e72;border-color:#235e72;color:white}#stop{color:#973423;border-color:#d8b9b2}#opResult:empty{display:none}#opResult{font-size:12px;padding:0 12px 7px}
+.battery-track{height:5px;border-radius:4px;background:#e6ecec}.battery-track i{display:block;height:100%;background:#237968;border-radius:4px;width:0}
 .height-key{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:7px}.height-ramp{height:7px;width:120px;background:linear-gradient(to right,#440154,#3b528b,#21918c,#5ec962,#fde725);border-radius:3px}
-@media(max-width:1000px){body{padding:8px}.grid{grid-template-columns:1fr}.panel:first-child{grid-column:auto}}
+@media(max-width:980px){.overview{grid-template-columns:repeat(2,minmax(0,1fr)) auto}.camera{grid-column:3;grid-row:1/3}.battery{grid-column:2}}
+@media(max-width:800px){body{padding:8px}.grid{grid-template-columns:1fr}.overview{grid-template-columns:repeat(2,minmax(0,1fr))}.camera{grid-column:1/-1;grid-row:auto}}
+@media(max-width:420px){.info{padding:9px}.overview{gap:8px}.grid{gap:10px}.actions{gap:5px}.actions span{flex-basis:100%}}
 </style>
 <main class="grid">
- <section class="panel"><div class="panelhead"><h2>前置 RGB</h2></div>
- <div class="viewport"><img id="rgb" alt="前置 RGB"><div id="rgbEmpty" class="empty">等待图像</div><div id="rgbStale" class="stale">图像已过期</div></div></section>
  <section class="panel"><div class="panelhead"><h2>全局路线与局部碰撞地图</h2><button id="mapSize" aria-pressed="false">放大地图</button></div>
- <div class="viewport"><img id="mapImage" alt="导航地图"><canvas id="boxMap" role="img" aria-label="地图箱位"></canvas><div id="mapEmpty" class="empty">等待建图</div><div id="mapStale" class="stale">地图已过期</div></div>
+ <div class="viewport" id="mapViewport"><img id="mapImage" alt="导航地图"><canvas id="boxMap" role="img" aria-label="地图箱位"></canvas><div id="mapEmpty" class="empty">等待建图</div><div id="mapStale" class="stale">地图已过期</div></div>
  <div class="legend" id="boxLegend" hidden><span><i class="box-key"></i>已记录的箱位</span></div>
- <div class="legend"><span><i class="dot" style="--color:#afa8a4"></i>未知</span><span><i class="dot" style="--color:#f2f2f2"></i>自由</span><span><i class="dot" style="--color:#5e5853"></i>全局障碍</span><span><i class="dot" style="--color:#df4137"></i>局部障碍</span><span><i class="dot" style="--color:#2060a5"></i>实验边界</span><span><i class="dot" style="--color:#1969eb"></i>当前路线</span><span><i class="dot" style="--color:#46785a"></i>轨迹</span></div></section>
+ <div class="legend"><span><i class="dot" style="--color:#afa8a4"></i>未知</span><span><i class="dot" style="--color:#f2f2f2"></i>自由</span><span><i class="dot" style="--color:#5e5853"></i>全局障碍</span><span><i class="dot" style="--color:#df4137"></i>局部障碍</span><span><i class="dot" style="--color:#2060a5"></i>实验边界</span><span><i class="dot" style="--color:#1969eb"></i>当前路线</span><span><i class="dot" style="--color:#46785a"></i>轨迹</span></div>
+ <div class="actions"><span id="goalXY">点击地图选择目标点</span><button id="go" disabled>前往目标</button><button id="resume" disabled>继续（R）</button><button id="stop" disabled title="等同终端空格，停止并取消当前任务">停止（空格）</button></div><div id="opResult" role="status"></div></section>
  <section class="panel"><div class="panelhead"><h2>累计点云图 · 雷达跟随视角</h2></div>
  <div class="viewport"><canvas id="cloud" aria-label="累计点云"></canvas><div id="cloudEmpty" class="empty">等待点云</div><div id="cloudStale" class="stale">点云已过期</div></div>
  <div class="tools"><button id="reset" aria-pressed="true">背后跟随</button><button id="fit" aria-pressed="false">全图</button><button id="top">俯视</button><button id="heightBand" aria-pressed="true">高度切片</button></div>
- <div id="viewMode"></div><div class="legend"><div id="cloudMeta">等待点云</div><div class="height-key"><span id="zMin"></span><i class="height-ramp"></i><span id="zMax"></span><span id="heightLabel">高度配色 · 历史点云仅供回看</span></div></div></section>
+ <div id="viewMode"></div><div class="legend"><div id="cloudMeta">等待点云</div><span id="performance"></span><div class="height-key"><span id="zMin"></span><i class="height-ramp"></i><span id="zMax"></span><span id="heightLabel">高度配色 · 历史点云仅供回看</span></div></div></section>
+ <section class="overview" aria-label="现场状态">
+  <section class="panel info"><h2>任务与运动</h2><dl><dt>模式</dt><dd id="taskMode">—</dd><dt>任务状态</dt><dd id="taskState">—</dd><dt>运动状态</dt><dd id="motionState">—</dd></dl>
+   <div id="task" class="small"></div><div id="errors" class="small" role="status"></div><div class="muted small"><span id="connection">连接中</span> <span id="demo"></span> <button id="reconnect" hidden>重新连接</button></div></section>
+  <section class="panel info"><h2>机身位姿</h2><dl><dt>位置 XYZ</dt><dd id="robotXYZ">—</dd><dt>横滚</dt><dd id="robotRoll">—</dd><dt>俯仰</dt><dd id="robotPitch">—</dd><dt>航向</dt><dd id="robotYaw">—</dd></dl><div id="poseFrame" class="muted small"></div></section>
+  <section class="panel info"><h2>箱体跟踪</h2><div id="boxSummary">等待箱体观测</div><details><summary>跟踪详情</summary><div class="diagnostics"><div id="windowInteraction"></div><div id="interaction"></div></div></details></section>
+  <section class="panel info battery"><h2>Go2 电池</h2><div id="charge" class="value">—</div><div class="battery-track"><i id="chargeBar"></i></div><div id="voltage"></div><div id="batteryState" class="muted small">等待电池反馈</div></section>
+  <section class="panel camera"><div class="panelhead"><h2>前置 RGB</h2></div><div class="viewport"><img id="rgb" alt="前置 RGB"><div id="rgbEmpty" class="empty">等待图像</div><div id="rgbStale" class="stale">图像已过期</div></div></section>
+ </section>
 </main>
-<div class="status"><span id="connection">连接中</span><button id="reconnect" hidden>重新连接</button><span id="demo"></span><span id="task"></span><span id="performance"></span></div>
-<div id="errors" role="status"></div>
-<div id="windowInteraction" role="status"></div><div id="interaction" role="status"></div>
 <script src="/box_map.js"></script>
 <script>
 'use strict';
@@ -50,6 +66,72 @@ let data=null, yaw=-.75, pitch=.7, scale=42, center=[0,0,0], pan=[0,0], drag=nul
 let follow=true, heightSlice=null;
 let pollTimer=null, polling=false, cameraPose=null, cameraZoom=1;
 const fallbackColors=['#440154','#3b528b','#21918c','#5ec962','#fde725'];
+let frameReceived=0, submitting=null;
+const stateLabels={observe:'观察',navigate:'点导航',active:'执行中',paused:'已暂停',completed:'已完成',
+  failed:'失败',manual:'手动',stopped:'已停止',stopping:'停车中',fault:'故障',disabled:'未启用',starting:'启动中'};
+const fixed=(value, digits, unit='')=>Number.isFinite(value)?value.toFixed(digits)+unit:'—';
+function liveMap(){
+ const m=data?.map, age=(performance.now()-frameReceived)/1000;
+ return !offline && m?.ready && m.frame==='experiment' && m.projection && !m.stale && m.age+age<=1
+   && $('mapImage').complete && $('mapImage').naturalWidth>0;
+}
+function updateControls(){
+ const live=!!data?.operator_enabled&&!data?.finished;
+ const current=!offline && data.session_age+(performance.now()-frameReceived)/1000<=2;
+ $('go').disabled=!live||!current||!liveMap()||!boxMap.target||!!submitting;
+ $('resume').disabled=!live||!current||data.status?.mode!=='navigate'||data.status?.state!=='paused'||!!submitting;
+ $('stop').disabled=!live||submitting?.action==='stop';
+ $('mapViewport').classList.toggle('can-pick',!!liveMap());
+ $('goalXY').textContent=boxMap.target?'目标 ('+boxMap.target.map(v=>v.toFixed(2)).join(', ')+') m':
+   data&&!live?'仅查看地图':liveMap()?'点击地图选择目标点':'等待实时地图';
+}
+$('mapViewport').onclick=e=>{
+ if(!liveMap())return;
+ const rect=$('boxMap').getBoundingClientRect();
+ const target=mapGeometry(rect.width,rect.height,data.map.projection)?.world(e.clientX-rect.left,e.clientY-rect.top);
+ if(!target)return;
+ boxMap.target=target;boxMap.draw();$('opResult').textContent='';updateControls();
+};
+async function submitAction(action){
+ const request={session_id:data.session_id,action};
+ if(action!=='stop')request.revision=data.operator_revision;
+ if(action==='navigate')request.xy=[...boxMap.target];
+ submitting=request;updateControls();
+ try{
+   const response=await fetch('/api/operator',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(request)});
+   const result=await response.json();
+   if(!response.ok)throw Error(result.error||'操作未受理');
+   if(submitting!==request||data?.session_id!==request.session_id)return;
+   if(action==='stop'){boxMap.target=null;boxMap.draw();}
+   $('opResult').textContent=({navigate:'目标已提交',r:'继续请求已提交',stop:'停止并取消任务的请求已提交'})[action];
+ }catch(error){
+   if(submitting===request)$('opResult').textContent=error.message||'请求未确认，请核对运动状态';
+ }finally{if(submitting===request){submitting=null;updateControls();}}
+}
+$('go').onclick=()=>{updateControls();if(!$('go').disabled)submitAction('navigate');};
+$('resume').onclick=()=>{updateControls();if(!$('resume').disabled)submitAction('r');};
+$('stop').onclick=()=>submitAction('stop');
+document.addEventListener('keydown',e=>{
+ if(e.altKey||e.ctrlKey||e.metaKey||e.target.isContentEditable||e.target.matches('input,textarea,select'))return;
+ const button=e.code==='Space'?$('stop'):e.key.toLowerCase()==='r'?$('resume'):null;
+ if(button){e.preventDefault();if(!e.repeat&&!button.disabled)button.click();}
+});
+setInterval(()=>{if(data)updateControls();},250);
+$('rgb').onload=()=>{if($('rgb').naturalHeight)document.querySelector('.overview').style.setProperty(
+  '--rgb-ratio',$('rgb').naturalWidth/$('rgb').naturalHeight);};
+function showTelemetry(){
+ const status=data.status||{}, pose=data.pose, battery=data.battery;
+ for(const [id,key] of [['taskMode','mode'],['taskState','state'],['motionState','motion']])
+   $(id).textContent=stateLabels[status[key]]||status[key]||'—';
+ $('robotXYZ').textContent=pose?.position?.length===3?pose.position.map(v=>fixed(v,2)).join(', ')+' m':'—';
+ for(const [id,key] of [['robotRoll','roll'],['robotPitch','pitch'],['robotYaw','yaw']])
+   $(id).textContent=Number.isFinite(pose?.[key])?fixed(pose[key]*180/Math.PI,1,'°'):'—';
+ $('poseFrame').textContent=pose?[pose.frame,(offline||pose.stale)?'位姿已过期':''].filter(Boolean).join(' · '):'等待定位';
+ $('charge').textContent=fixed(battery?.percent,0,'%');
+ $('chargeBar').style.width=(battery?.percent||0)+'%';
+ $('voltage').textContent=Number.isFinite(battery?.voltage)?fixed(battery.voltage,1,' V'):'';
+ $('batteryState').textContent=!battery?'暂无电池反馈':offline||battery.stale?'电池反馈已过期':'BMS 反馈';
+}
 // Camera in robot coordinates: 3.2 m behind, 2.7 m above the base;
 // look toward 1.2 m ahead / 0.45 m above the base, with a 72 degree vertical FOV.
 function rearProject(p,pose,w,h,zoom=1){
@@ -157,6 +239,16 @@ function renderWindowStatus(fit,now,stale){
  if(fit?.error)lines.unshift('多帧认箱 · '+fit.error);
  const value=lines.join('\n');
  if($('windowInteraction').textContent!==value)$('windowInteraction').textContent=value;
+ const seen=fit?.last_seen||{}, rows=new Map((fit?.detections||[]).map(row=>[row.object_id,row]));
+ const ids=new Set([...Object.keys(seen),...rows.keys(),...Object.keys(data?.map?.box_outlines||{})]);
+ const summary=Array.from(ids,id=>{
+   const row=rows.get(id), fresh=row?.valid&&!stale&&row.captured_at<=now&&now<row.expires_at;
+   const outline=data?.map?.box_outlines?.[id];
+   const xy=(fresh&&row.center)||seen[id]?.center||(outline?.length&&[0,1].map(i=>outline.reduce((n,p)=>n+p[i],0)/outline.length));
+   return id+' · '+(fresh?'已确认':xy?'上次确认':row?.tracking_state==='confirming'?'确认中':'寻找中')+
+     (xy?'\n('+xy.slice(0,2).map(v=>v.toFixed(2)).join(', ')+') m':'');
+ }).join('\n');
+ $('boxSummary').textContent=summary||'等待箱体观测';
 }
 let boxPolling=false;
 async function pollBox(){
@@ -174,14 +266,14 @@ setInterval(pollBox,80);
 async function poll(){if(polling)return;polling=true;clearTimeout(pollTimer);$('reconnect').disabled=true;
  const started=performance.now(),abort=new AbortController(),timer=setTimeout(()=>abort.abort(),2500);let delay=null;
  try{const response=await fetch('/api/frame',{signal:abort.signal,cache:'no-store'});if(!response.ok)throw Error('HTTP '+response.status);const incoming=await response.json();
-  if(data?.session_id!==incoming.session_id){autoFit=false;follow=true;cameraPose=null;cameraZoom=1;pan=[0,0];}
+  if(data?.session_id!==incoming.session_id){autoFit=false;follow=true;cameraPose=null;cameraZoom=1;pan=[0,0];submitting=null;$('opResult').textContent='';}
   const area=incoming.map?.world_boundary, cloud=incoming.cloud;
   if(area && cloud?.accumulated && cloud.frame===incoming.map.frame){
    const [xmin,xmax]=area.x_limits, [ymin,ymax]=area.y_limits;
    cloud.points=cloud.points.filter(([x,y])=>x>=xmin && x<=xmax && y>=ymin && y<=ymax);
    cloud.display_count=cloud.points.length;
   }
-  data=incoming;offline=!!data.finished||data.session_age>2;
+  data=incoming;frameReceived=started;offline=!!data.finished||data.session_age>2;
   $('boxLegend').hidden=!(data.box_window&&data.map?.projection);
   boxMap.update(data,offline,started);
   if(!offline&&data.pose_overlay)cameraPose={position:[...data.pose.position],yaw:data.pose.yaw};
@@ -244,21 +336,19 @@ async function poll(){if(polling)return;polling=true;clearTimeout(pollTimer);$('
   $('interaction').textContent=details.join('\n');
   const choices={recover:'正在脱离膨胀区',navigate:'沿路线走',push:'已选择推箱',explore:'正在探路',wait:'等待可走的路',failed:'找不到可走的路'};
   const phases={inspect_blocking_box:'面向箱体补扫',observe_box_candidate:'停车确认疑似箱顶',recheck_lid:'原地复核箱顶和落点',box_approach:'前往箱边',box_stage_brake:'前进停滞，刹停复核站位',box_stage_translate:'横移到原定站位',box_turn:'转向选定箱面',box_confirm:'已转正，等新的箱面扫描',turn_at_stage:'转向选定箱面',first_push_wait_scan:'停稳核对箱面',first_push_review:'停稳复测箱位',engage:'接近箱面',push:'推箱中',settle_contact:'停稳核对箱面',timed_push:'定时向前推箱',push_settle:'推后停稳',post_push_retreat:'推后沿原路后退',post_push_retreat_settle:'后退停车，等待停稳',post_push_reobserve:'推后停稳，等待新点云',first_push_stop:'停止推箱'};
-  $('task').textContent=[data.status?.mode,data.status?.state,phases[data.map?.phase]||data.map?.phase,
+  $('task').textContent=[phases[data.map?.phase]||data.map?.phase,
    data.map?.decision?.reason==='inspect_blocking_box'?'去箱边补看推面':choices[data.map?.decision?.kind],
    skill?`${skill.object_id} · ${phases[skill.state]||skill.state}`:null].filter(Boolean).join(' · ');
   if(data.map?.ready){$('mapEmpty').style.display='none';$('mapImage').style.display='block';
    const url='data:image/png;base64,'+data.map.png;if($('mapImage').getAttribute('src')!==url)$('mapImage').src=url;
-
   }else{$('mapImage').style.display='none';$('mapEmpty').style.display='grid';$('mapEmpty').textContent=data.map?.reason||'等待建图';}
   markStale('map',offline||!!data.map?.stale);
-  if(data.rgb){$('rgbEmpty').style.display='none';$('rgb').style.display='block';const url='data:image/jpeg;base64,'+data.rgb.jpeg;if($('rgb').getAttribute('src')!==url)$('rgb').src=url;
-}
+  if(data.rgb){$('rgbEmpty').style.display='none';$('rgb').style.display='block';const url='data:image/jpeg;base64,'+data.rgb.jpeg;if($('rgb').getAttribute('src')!==url)$('rgb').src=url;}
   if(!data.rgb){$('rgb').style.display='none';$('rgbEmpty').style.display='grid';}
   markStale('rgb',offline||!!data.rgb?.stale);
   $('errors').textContent=Object.entries({...data.errors,...(data.status?.error?{run:data.status.error}:{})}).map(([k,v])=>k+': '+v).join('\n');draw();
  }catch(error){offline=true;boxMap.update(data,true,started);delay=null;$('connection').textContent='连接中断 · 已停止刷新';$('reconnect').hidden=false;markStale('cloud',true);markStale('rgb',true);markStale('map',true);$('interaction').textContent='';$('errors').textContent='数据源不可用，请恢复连接后重试。';draw();}
- finally{clearTimeout(timer);polling=false;$('reconnect').disabled=false;if(delay!==null)pollTimer=setTimeout(poll,Math.max(0,delay-(performance.now()-started)));}}
+ finally{clearTimeout(timer);polling=false;$('reconnect').disabled=false;if(data){showTelemetry();updateControls();}if(delay!==null)pollTimer=setTimeout(poll,Math.max(0,delay-(performance.now()-started)));}}
 $('reconnect').onclick=()=>{$('connection').textContent='正在重新连接…';poll();};
 poll();
 </script>

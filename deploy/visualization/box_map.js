@@ -12,6 +12,20 @@ function boxFootprint(pose) {
     [x + u*c - v*s, y + u*s + v*c]);
 }
 
+function mapGeometry(width, height, layout) {
+  if (!width || !height || !layout) return null;
+  const [iw, ih] = layout.image_size, [left, top, w, h] = layout.viewport;
+  const scale = Math.min(width/iw, height/ih);
+  const x0 = (width-iw*scale)/2 + left*scale, y0 = (height-ih*scale)/2 + top*scale;
+  const dx = (w-1)*scale, dy = (h-1)*scale;
+  const [xmin,xmax] = layout.x_limits, [ymin,ymax] = layout.y_limits;
+  if (!(dx > 0 && dy > 0 && xmax > xmin && ymax > ymin)) return null;
+  return {x0, y0, width:w*scale, height:h*scale,
+    pixel: ([x,y]) => [x0+(x-xmin)/(xmax-xmin)*dx, y0+(ymax-y)/(ymax-ymin)*dy],
+    world: (x,y) => x < x0 || x > x0+dx || y < y0 || y > y0+dy ? null :
+      [xmin+(x-x0)/dx*(xmax-xmin), ymax-(y-y0)/dy*(ymax-ymin)]};
+}
+
 class BoxMapOverlay {
   constructor(canvas, onStatus) {
     this.canvas = canvas;
@@ -21,7 +35,10 @@ class BoxMapOverlay {
   }
 
   update(frame, offline, requestStarted) {
-    if (this.frame?.session_id !== frame?.session_id) this.fit = null;
+    if (this.frame?.session_id !== frame?.session_id) {
+      this.fit = this.target = null;
+      this.feedOffline = false;
+    }
     this.frame = frame;
     this.offline = offline;
     this.updateTracking(frame, requestStarted);
@@ -55,18 +72,16 @@ class BoxMapOverlay {
     const offline = this.offline || this.feedOffline;
     const stale = offline || map?.stale || (!frame?.box_feed && frame?.performance?.input_stale) || fit?.error;
     this.onStatus?.(fit, now, stale);
-    if (!width || !height || !map?.ready || !layout || !fit || map.frame !== 'experiment'
-        || (fit.frame && fit.frame !== map.frame)) return;
-
-    // Match object-fit: contain, including letterboxing on resize.
-    const [imageWidth, imageHeight] = layout.image_size;
-    const scale = Math.min(width/imageWidth, height/imageHeight);
-    const [left, top, w, h] = layout.viewport;
-    const x0 = (width-imageWidth*scale)/2 + left*scale;
-    const y0 = (height-imageHeight*scale)/2 + top*scale;
-    const [xmin,xmax] = layout.x_limits, [ymin,ymax] = layout.y_limits;
-    const pixel = ([x,y]) => [x0+(x-xmin)/(xmax-xmin)*(w-1)*scale,
-                              y0+(ymax-y)/(ymax-ymin)*(h-1)*scale];
+    const geometry = mapGeometry(width, height, layout);
+    if (!map?.ready || map.frame !== 'experiment' || !geometry) return;
+    const {pixel, x0, y0} = geometry;
+    if (this.target) {
+      const [x,y] = pixel(this.target);
+      ctx.beginPath(); ctx.arc(x,y,7,0,2*Math.PI);
+      ctx.fillStyle='#fff'; ctx.fill(); ctx.strokeStyle='#a24510'; ctx.lineWidth=3; ctx.stroke();
+      ctx.fillStyle='#a24510'; ctx.fillRect(x-2,y-2,4,4);
+    }
+    if (!fit || (fit.frame && fit.frame !== map.frame)) return;
     const current = new Map(fit.detections.map(row => [row.object_id, row]));
     // The session retains the last position confirmed while its evidence was fresh.
     const poses = Object.entries(fit.last_seen || {});
@@ -74,7 +89,7 @@ class BoxMapOverlay {
     let nextExpiry = Infinity;
     ctx.save();
     ctx.beginPath();
-    ctx.rect(x0, y0, w*scale, h*scale);
+    ctx.rect(x0, y0, geometry.width, geometry.height);
     ctx.clip();
     for (const [id, pose] of poses) {
       const corners = map.box_outlines?.[id] ?? boxFootprint(pose);
@@ -87,7 +102,7 @@ class BoxMapOverlay {
       labels.push(label);
       const points = corners.map(pixel);
       const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
-      const right = x0+w*scale, bottom = y0+h*scale;
+      const right = x0+geometry.width, bottom = y0+geometry.height;
       if (Math.max(...xs)<x0 || Math.min(...xs)>right || Math.max(...ys)<y0 || Math.min(...ys)>bottom) continue;
       const color = '#006e63';
       ctx.beginPath();

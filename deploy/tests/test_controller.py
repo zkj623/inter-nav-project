@@ -43,6 +43,9 @@ class Events:
     def event(self, kind, **data):
         self.items.append({'event': kind, **data})
 
+    def take_operator(self, keyboard_operation):
+        return keyboard_operation
+
 
 @pytest.fixture
 def control(tmp_path, monkeypatch):
@@ -401,6 +404,8 @@ def test_live_start_reacquires_sensors_after_slow_arm(tmp_path, monkeypatch, fre
     monkeypatch.setattr(observations, 'LiveObservations', ObservationReads)
     operations = iter([None, ('navigate', '1,0'), None, ('q', None)])
     monkeypatch.setattr(session, 'Session', lambda *args, **kwargs: events)
+    monkeypatch.setattr('deploy.visualization.sources.SdkPreview',
+                        lambda *args, **kwargs: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(motion, 'MotionProcess', lambda *args: fake_motion)
     monkeypatch.setattr(sensors, 'RosSensors', lambda *args: fake_sensors)
     monkeypatch.setattr(keyboard, 'Keyboard', lambda: SimpleNamespace(
