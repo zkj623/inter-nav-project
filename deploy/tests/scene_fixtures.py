@@ -28,6 +28,9 @@ def legacy_config(directory=None, *, interaction_path=None):
     """
     source = Path(interaction_path) if interaction_path is not None else ROOT/'configs/interaction.yaml'
     payload = yaml.safe_load(source.read_text())
+    if 'box_config' in payload:
+        # These recorded rooms contain the original long carton.
+        payload['box_config'] = str(ROOT/'configs/boxes/30x80x30.yaml')
     payload['direct_push'] = dict(payload.get('direct_push') or {}, enabled=False)
     payload['timed_push_speed_mps'] = LEGACY_TIMED_PUSH_SPEED_MPS
     if isinstance(payload.get('contact_profile'), str):

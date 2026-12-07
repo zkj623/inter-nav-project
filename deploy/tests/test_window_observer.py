@@ -51,7 +51,7 @@ def latest_fit(points, sources, *args):
 
 @pytest.mark.parametrize('still_visible', [True, False])
 def test_accumulated_lid_across_viewpoints_needs_recent_surface_returns(still_visible):
-    config = box_window_config(load())
+    config = box_window_config(load(interaction_path='30x80x30'))
     observer = WindowBoxObserver(config)
     x, y = np.meshgrid(np.linspace(-.39, .39, 44), np.linspace(-.14, .14, 18))
     lid = np.stack((1+x, y, np.full_like(x, .30)), axis=-1)
@@ -344,11 +344,22 @@ def test_factory_and_cli_route_the_window_without_changing_motion_mode(monkeypat
     with pytest.raises(SystemExit):
         main(['--realtime'])
     calls = []
-    monkeypatch.setattr(runtime, 'run_live', lambda args, _: calls.append((args.box_window, args.allow_motion)))
+    live = []
+    def capture_live(args, config):
+        calls.append((args.box_window, args.allow_motion))
+        live.append(config)
+    monkeypatch.setattr(runtime, 'run_live', capture_live)
     monkeypatch.setattr(runtime, 'run_replay', lambda args, _: calls.append((args.box_window, args.task)))
-    for flags in ([], ['--observe-only'], ['--replay', 'unused', '--task', 'navigate', '--goal', '1', '0']):
+    for flags in ([], ['--observe-only', '--box-config', '30x80x30'],
+                  ['--replay', 'unused', '--task', 'navigate', '--goal', '1', '0']):
         assert main(flags) is None
     assert calls == [(True, True), (True, False), (True, 'navigate')]
+    for cfg, dims in zip(live, ([.37, .47, .45], [.30, .80, .30])):
+        tracking = box_window_config(cfg)
+        assert tracking['boxes'] == [dict(id='box-1', dimensions_m=dims,
+                                          search_region='visible_scan', push_allowed=True)]
+        assert tracking['use_box_top'] and tracking['any_face_top']
+        assert cfg['navigation']['interaction_enabled'] and cfg['interaction']['direct_push']['enabled']
 
 
 def test_field_window_lease_is_separate_from_contact_evidence():

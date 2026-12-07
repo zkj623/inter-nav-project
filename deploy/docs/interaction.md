@@ -4,7 +4,7 @@
 
 deploy 复用仿真的完整流程：在线探索/导航 → 比较绕行与推移 → 接近并对齐 → 推开箱体 → 退出接触 → 用新扫描确认通道 → 继续原目标并停稳。
 
-真机按登记尺寸从 MID-360S 点云估计箱体位姿。真机通过 SportClient 执行机身速度；仿真的 loco 权重不在真机中加载。已登记的 30 × 80 × 30 cm 箱体使用标称机头尺寸，里程计用于核对初始间隙和机身行程。常规行程约 53 cm，接近速度最高 35 cm/s，顶箱目标速度为 50 cm/s。自动选面时可按净空选择更短的行程，并使用较低的速度。
+真机按登记尺寸从 MID-360S 点云估计箱体位姿。真机通过 SportClient 执行机身速度；仿真的 loco 权重不在真机中加载。默认箱体底面 37 × 47 cm，高 45 cm。导航使用登记的箱底尺寸规划站位和推向，并用里程计核对机身行程。推箱速度和行程在 `configs/interaction.yaml` 中设置。
 
 ## 模块与数据流
 
@@ -13,7 +13,7 @@ deploy 复用仿真的完整流程：在线探索/导航 → 比较绕行与推�
 | `robot/sensors.py`、`ExperimentFrame` | ROS 点云、odom | 本轮 experiment 坐标下的 Snapshot |
 | `perception/box_fitting.py` | 当前扫描、登记长宽高 | 实测箱面、位姿、残差、边界证据 |
 | `perception/registered_boxes.py` | Snapshot、登记区域 | 新鲜 BoxState、登记来源权限、截止时间 |
-| `interaction/config.py` | `configs/interaction.yaml` | 校验后的 provider、SDK profile 和 writer 上限 |
+| `interaction/config.py` | `configs/interaction.yaml` 与所选的箱型 YAML | 校验后的 provider、SDK profile 和 writer 上限 |
 | `app/tasks.py` | 同一 Snapshot 与 provider 输出 | 调用 `NavigationEngine`，管理开始/暂停/继续 |
 | `app/navigation.py` | 实测地图、箱体、目标 | 原 `OnlineGoalSelector / SidePushPlanner / PushAsideSkill` 的决策和速度 |
 | 共享 `push_aside_skill.py` / `push_aside_backend.py` | 规划、观测与显式注入的执行后端 | 唯一推箱状态机；默认后端保持仿真控制方式 |
@@ -36,7 +36,7 @@ deploy 复用仿真的完整流程：在线探索/导航 → 比较绕行与推�
 
 在 Orin 的 `deploy` 目录运行 `python run.py`。等终端显示建图就绪后，按 `n` 输入相对起点的目标。箱子可在探索途中进入视野。地图随实测回波扩展，建图和认箱使用相对地面 −0.11 至 1.99 m 的点云，二维避障使用离地 5–50 cm 的回波。
 
-程序会在当前雷达视野里识别已登记的纸箱，底面为 30 × 80 cm，高 30 cm。两段独立扫描确认箱位，静止时每段最多积累 3 秒。地图保留最近确认的箱位和朝向。已确认且还没推过的箱子暂时离开视野时，Go2 直接用这个位姿对齐和起推。当前点云用于检查机身、箱体和刹停所需的空间。[箱体登记](../configs/interaction.yaml)
+程序会在当前雷达视野里识别已登记的纸箱，默认底面为 37 × 47 cm，高 45 cm。两段独立扫描确认箱位，静止时每段最多积累 3 秒。地图保留最近确认的箱位和朝向。已确认且还没推过的箱子暂时离开视野时，Go2 直接用这个位姿对齐和起推。当前点云用于检查机身、箱体和刹停所需的空间。[当前箱型](../configs/box.yaml)
 
 推面选择由 `first_push_face` 决定。默认 `auto`：在四个实测箱面中比较站位、推向和行程。`upper_short_end` 固定优先短端面：短端推移只要求横穿起点到目标的路线方向，两端任选，不绑定场地坐标朝向；连续数个决策周期没有可达短端站位时自动降级为 `auto`（事件 `upper_short_end_fallback`），此后沿用全箱面选择。登记的 `search_region` 可以填坐标矩形，也可以填 `visible_scan`（雷达当前视野）或 `near_robot`（起点周围 3 m），无需按箱子摆位手工收窄。
 

@@ -39,7 +39,7 @@ def sync_workspace(tmp_path):
     return source, target, sync
 
 
-def test_code_sync_updates_device_configuration_and_seeds_missing_files(sync_workspace):
+def test_code_sync_updates_device_calibration_and_seeds_missing_files(sync_workspace):
     source, target, sync = sync_workspace
     (target/'deploy/configs').mkdir(parents=True)
     (target/'deploy/run.py').write_text('version = "old"\n')
@@ -69,25 +69,47 @@ def test_code_sync_updates_device_configuration_and_seeds_missing_files(sync_wor
     assert (target/'deploy/run.py').read_text() == 'version = "new"\n'
 
 
-def test_sync_updates_all_configs(sync_workspace):
+def test_sync_updates_local_profiles_and_preserves_device_selection(sync_workspace):
     source, target, sync = sync_workspace
     name = 'navigation.yaml'
     preset = target/'deploy/configs'/name
+    profiles = source/'deploy/configs/robots'
+    profiles.mkdir()
+    (source/'deploy/configs/robot.yaml').rename(profiles/'swarm-lio.yaml')
+    (source/'deploy/configs/robot.yaml').symlink_to('robots/swarm-lio.yaml')
+    (profiles/'fastlio.yaml').write_text('ground_z: 0.0\n')
+    field = source/'deploy/configs-field/robot.yaml'
+    field.parent.mkdir()
+    field.write_text('ground_z: 0.0\n')
     assert name in sync().stdout
     assert not target.exists()
     sync('--apply')
     preset.write_text('old: true\n')
     calibration = target/'deploy/configs/robot.yaml'
-    calibration.write_text('ground_z: -0.012\n')
+    assert os.readlink(calibration) == 'robots/swarm-lio.yaml'
+    calibration.unlink()
+    calibration.symlink_to('robots/fastlio.yaml')
+    # Change existing profiles on the developer machine, including a legacy config directory.
+    (profiles/'fastlio.yaml').write_text('ground_z: 0.2\n')
+    field.write_text('ground_z: 0.3\n')
+    device_only = target/'deploy/configs/robots/third.yaml'
+    device_only.write_text('ground_z: -0.3\n')
     (source/'deploy/configs/new_scene.yaml').write_text('first_push: true\n')
     preview = sync()
-    for filename in (name, 'robot.yaml', 'new_scene.yaml'):
+    for filename in (name, 'robots/fastlio.yaml', 'new_scene.yaml'):
         assert 'deploy/configs/'+filename in preview.stdout
+    assert 'deploy/configs-field/robot.yaml' in preview.stdout
     assert preset.read_text() == 'old: true\n'
+    assert calibration.read_text() == 'ground_z: 0.0\n'
     sync('--apply')
     assert preset.read_bytes() == (source/'deploy/configs'/name).read_bytes()
-    assert calibration.read_bytes() == (source/'deploy/configs/robot.yaml').read_bytes()
+    assert os.readlink(calibration) == 'robots/fastlio.yaml'
+    assert calibration.read_text() == 'ground_z: 0.2\n'
+    assert (target/'deploy/configs-field/robot.yaml').read_bytes() == field.read_bytes()
+    assert device_only.read_text() == 'ground_z: -0.3\n'
+    assert (target/'deploy/configs/robots/swarm-lio.yaml').read_bytes() == (profiles/'swarm-lio.yaml').read_bytes()
     assert (target/'deploy/configs/new_scene.yaml').read_text() == 'first_push: true\n'
+    assert 'deploy/configs/robots/fastlio.yaml' not in sync().stdout
 
 
 def test_invalid_config_stops_before_transfer(sync_workspace):

@@ -36,14 +36,27 @@ ssh go2
 tmux new -s go2-run
 ```
 
-进入 tmux 后执行：
+进入 tmux 后，按这台 Go2 的定位方式启动传感器。
+
+使用 FAST_LIO 的 Go2 运行：
+
+```bash
+bash ~/start_all_fastlio.sh
+```
+
+使用 Swarm-LIO 的 Go2 运行：
 
 ```bash
 bash ~/fishbot_multirobot_sim/deploy/go2_real/scripts/run_mid360s_lio.sh start
 source ~/unitree_ros2/setup.sh
+```
+
+再激活环境，选择对应的机器人标定：
+
+```bash
 cd ~/inter-nav-project/deploy
 source ../.venv-deploy/bin/activate
-python run.py
+python run.py --robot-config fastlio  # Swarm-LIO 使用 --robot-config swarm-lio
 ```
 
 点导航、认箱和推箱共用 MID-360S 的配准点云。启动时在终端确认显示「点云 `/bot1/cloud_registered_sparse`」。建图和 `view` 也用这路点云。Swarm-LIO 已把点配准到 `bot1/world`，程序用同一扫描时刻的 `/bot1/lidar_slam/odom` 确定机身和雷达的位置。启动时保持静止，等程序定好地面和起点。雷达安装位置采用支架标称尺寸。
@@ -135,6 +148,8 @@ python record.py --output ~/go2-demo-records
 
 ## 点云认箱与查看
 
+正式任务默认登记一个 `box-1`，底面 37 × 47 cm，高 45 cm。现场两只相同纸箱中先摆一只。在 Go2 的 `deploy` 目录运行 `python run.py`，启动时终端会显示登记尺寸。按 `n` 输入目标后，导航、识别和选面推箱共用这份登记。
+
 运行 `view.py` 后，新确认的箱子会在地图上显示为绿色实线框，并带有箱号（如 `box-1`）。框按箱底实测位置和朝向绘制。转身或换目标时，地图保留箱位，新扫描确认移动后再更新。
 
 ## 断线重连
@@ -207,11 +222,11 @@ pgrep -af 'python.*(run|view|record)\.py'
 
 输入目标时只需给出相对起点的坐标。地图没有预设长宽。新扫描超出已建地图时，程序扩展栅格并保留原有障碍、箱位和目标坐标。新增区域在测到前仍是未知。
 
-走向目标或探索点时，雷达连续扫到离地约 30 cm 的疑似箱顶，Go2 就会短暂停车确认。首次认箱可以合用最近 8 秒内从不同位置扫到的点。前后两组独立扫描量出的箱位和朝向一致，且最近仍有箱体回波，就能确认地图上的箱位。短停最多等 7 秒，看不全就继续走。暂时看不见已确认的箱子时，地图显示「上次确认箱位」，规划和推箱继续使用这个位置及已确认的朝向。转向停稳后，Go2 用当前机身位姿检查机头落点，需要时侧移对中，同时用当前点云检查通道净空。推过箱子后会清除旧位置，再用新点云定位。
+走向目标或探索点时，雷达连续扫到与登记高度相符的疑似箱顶，Go2 就会短暂停车确认。首次认箱可以合用最近 8 秒内从不同位置扫到的点。前后两组独立扫描量出的箱位和朝向一致，且最近仍有箱体回波，就能确认地图上的箱位。短停最多等 7 秒，看不全就继续走。暂时看不见已确认的箱子时，地图显示「上次确认箱位」，规划和推箱继续使用这个位置及已确认的朝向。转向停稳后，Go2 用当前机身位姿检查机头落点，需要时侧移对中，同时用当前点云检查通道净空。推过箱子后会清除旧位置，再用新点云定位。
 
 ## 三站连续验收
 
-在 Orin 的 `deploy` 目录启动。登记纸箱底面为 **30 × 80 cm**，高 **30 cm**。箱位和朝向由雷达测量，箱子可以在探索途中进入视野。
+在 Orin 的 `deploy` 目录启动。登记纸箱底面为 **37 × 47 cm**，高 **45 cm**。箱位和朝向由雷达测量，箱子可以在探索途中进入视野。
 
 ```bash
 python run.py
@@ -285,7 +300,8 @@ python run.py --replay "<单次记录目录>" --realtime
 | `navigation.yaml` | 点云高度为 `−0.11–1.99 m`，二维避障高度为 `0.05–0.50 m`，路线净空和障碍膨胀半径均为 `0.30 m` |
 | `navigation.yaml` | 推箱前，箱面附近已知空地要累积足够的障碍观测才会改变全局路线。`box_map_occupied_threshold` 默认是 `2.25`。本地避障从第一帧起响应。 |
 | `robot.yaml` / `runtime.yaml` | 数据最大年龄 `0.4 s`；命令有效期 `0.35 s` |
-| `interaction.yaml` | 已登记 30 × 80 × 30 cm 箱体，在有效扫描范围内自动识别箱位并选择推面；接触参数来自 `go2_first_push.yaml` |
+| `box.yaml` | 默认指向 `boxes/37x47x45.yaml`。每个箱型文件包含箱号、尺寸、搜索区域和推箱许可。 |
+| `interaction.yaml` | 各箱型共用的识别参数、选面和推箱策略。接触参数来自 `go2_first_push.yaml`。 |
 
 运动进程还会按 `runtime.yaml` 的上限限速；调整速度时同时核对两处配置。
 前向与侧向速度按同一比例限幅以保留平移方向，角速度独立限幅；转向达到上限不会额外压低线速度。
@@ -336,7 +352,7 @@ sudo apt install tmux
 
 ### 从开发机同步到 Go2
 
-在**开发机**执行同步。每次都会检查整个项目，含 `deploy/configs/` 下的场景、标定和速度配置。设备上的同名文件以开发机版本为准。第一条脚本命令预览差异，准备更新时先在 Orin 的 run 终端按 `q` 退出，再执行第二条。
+在**开发机**执行同步。代码、场景和机器人标定都以开发机的同名文件为准。更新这台 FAST_LIO Go2 的标定时，直接编辑 `deploy/configs/robots/fastlio.yaml`。第一条命令预览差异，第二条应用并按内容复核。运行中的导航会话在下次启动时读取新配置。
 
 ```bash
 cd ~/inter-nav-project/deploy
@@ -344,13 +360,16 @@ bash scripts/sync.sh go2 /home/unitree/inter-nav-project
 bash scripts/sync.sh go2 /home/unitree/inter-nav-project --apply
 ```
 
-脚本按内容比较 Git 已跟踪的文件和新增且未被忽略的文件，传输有差异的内容。看到“同步完成”后，在 **Orin 的 run 终端**启动当前自动选面实验。
+把每台机器的完整标定放在开发机的 `deploy/configs/robots/<名称>.yaml`。以后直接改同一文件并同步即可。每台 Go2 的 `configs/robot.yaml` 默认选择链接只在首次缺失时创建；设备独有的配置文件也会保留。同步后，在 **Orin 的 run 终端**按名称启动。
 
 ```bash
 cd ~/inter-nav-project/deploy
 source ../.venv-deploy/bin/activate
-python run.py
+ls configs/robots/ configs/boxes/
+python run.py --robot-config fastlio --box-config 37x47x45
 ```
+
+`python run.py` 使用本机的 `configs/robot.yaml` 和项目的 `configs/box.yaml`。两个参数都可单独使用，也支持文件路径。新增箱型时，在开发机的 `deploy/configs/boxes/` 增加一个 YAML，再同步到 Go2。要更换整个项目的默认箱型，在开发机的 `deploy` 目录执行例如 `ln -sfn boxes/30x80x30.yaml configs/box.yaml`，再运行上面的同步命令。只更换本轮箱型时用 `--box-config 30x80x30`。
 
 如果 SSH 连接超时，先接好 Go2 网线，在开发机用 `ssh go2` 确认能登录。
 

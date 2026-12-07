@@ -69,6 +69,30 @@ def test_profile_path_is_resolved_relative_to_config_directory(tmp_path):
     assert loaded['interaction']['contact_profile']['backend'] == 'sdk'
 
 
+def test_cli_robot_selection_keeps_scene_configuration(tmp_path, monkeypatch):
+    from deploy.app import runtime
+    from deploy.run import main
+
+    scene = tmp_path/'scene'
+    scene.mkdir()
+    configured(scene)
+    expected = load(scene)
+    profiles = scene/'robots'
+    profiles.mkdir()
+    (profiles/'field.yaml').write_text(yaml.safe_dump(dict(expected['robot'], ground_z=-.23)))
+    monkeypatch.chdir(tmp_path)
+    checked = []
+    monkeypatch.setattr(runtime, 'check', lambda config: checked.append(config) or 0)
+    args = ['--check', '--config-dir', 'scene']
+    assert main(args) == 0
+    assert checked[-1] == expected
+    for selection in ('field', 'scene/robots/field.yaml'):
+        assert main(args + ['--robot-config', selection]) == 0
+        assert checked[-1] == dict(expected, robot=dict(expected['robot'], ground_z=-.23))
+    assert main(args + ['--robot-config', 'missing']) == 2
+    assert len(checked) == 3
+
+
 def test_selected_box_file_uses_its_own_contact_profile_and_reference(tmp_path):
     device = tmp_path/'device'
     device.mkdir()
@@ -127,7 +151,7 @@ def test_no_opaque_control_caps_can_override_the_measured_profile(tmp_path):
 def test_field_registration_uses_scoped_stroke_speed(tmp_path):
     from deploy.app.config import ROOT
     import shutil
-    for name in ('navigation', 'runtime', 'robot', 'go2_first_push'):
+    for name in ('navigation', 'runtime', 'robot', 'box', 'go2_first_push'):
         shutil.copyfile(ROOT/'configs'/f'{name}.yaml', tmp_path/f'{name}.yaml')
     path = tmp_path/'interaction.yaml'
     field = yaml.safe_load((ROOT/'configs'/path.name).read_text())

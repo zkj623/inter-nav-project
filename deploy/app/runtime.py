@@ -38,6 +38,7 @@ def check(config):
                       'first_push_face': config['interaction'].get('first_push_face'),
                       'interaction_source': config['interaction']['source'],
                       'registered_boxes': len(config.get('interaction', {}).get('boxes', [])),
+                      'box_dimensions_m': {row['id']: row['dimensions_m'] for row in config['interaction']['boxes']},
                       'contact_profile_configured': config.get('interaction', {}).get('contact_profile') is not None,
                       'interaction_geometry_verified': config['interaction']['geometry_verified'],
                       'geometry_calibrated': config['robot']['ground_z'] is not None and

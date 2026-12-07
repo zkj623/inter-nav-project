@@ -12,6 +12,10 @@ def main(argv=None):
     from deploy.app.config import load
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config-dir', type=Path)
+    parser.add_argument('--robot-config', metavar='NAME_OR_PATH',
+                        help='robot calibration name in configs/robots (e.g. fastlio) or path to a robot YAML file')
+    parser.add_argument('--box-config', metavar='NAME_OR_PATH',
+                        help='box profile name in configs/boxes (e.g. 37x47x45) or path to a box YAML file')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true', help='offline dependency/config check; no network or motion')
     mode.add_argument('--diagnose', action='store_true', help='read-only ROS receipt/interface diagnostic; no SDK')
@@ -50,7 +54,7 @@ def main(argv=None):
     if args.demo_seconds and not args.demo:
         parser.error('--demo-seconds requires --demo')
     try:
-        config = load(args.config_dir)
+        config = load(args.config_dir, robot_config=args.robot_config, interaction_path=args.box_config)
         args.box_window = config['interaction']['tracking_enabled'] and not (
             args.check or args.diagnose or args.demo or args.motion_test)
         if args.realtime and not args.box_window:

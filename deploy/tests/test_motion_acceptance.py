@@ -67,7 +67,7 @@ def test_allowed_state_is_not_itself_stationary_feedback():
 
 @pytest.mark.parametrize('codes', [None, [], '100', [True], [100.0], [-1], [0x100000000]])
 def test_invalid_sport_state_configuration_is_rejected(tmp_path, codes):
-    for name in ('robot', 'navigation', 'runtime', 'interaction', 'go2_first_push'):
+    for name in ('robot', 'navigation', 'runtime', 'interaction', 'box', 'go2_first_push'):
         shutil.copyfile(ROOT/'configs'/f'{name}.yaml', tmp_path/f'{name}.yaml')
     path = tmp_path/'robot.yaml'
     robot = yaml.safe_load(path.read_text())
@@ -78,7 +78,7 @@ def test_invalid_sport_state_configuration_is_rejected(tmp_path, codes):
 
 
 def test_old_config_can_observe_but_missing_state_codes_prevent_motion(tmp_path):
-    for name in ('robot', 'navigation', 'runtime', 'interaction', 'go2_first_push'):
+    for name in ('robot', 'navigation', 'runtime', 'interaction', 'box', 'go2_first_push'):
         shutil.copyfile(ROOT/'configs'/f'{name}.yaml', tmp_path/f'{name}.yaml')
     path = tmp_path/'robot.yaml'
     robot = yaml.safe_load(path.read_text())

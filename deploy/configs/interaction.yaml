@@ -1,5 +1,5 @@
 # Select a face and stroke that opens a goal route or a new observation point.
-# Field box. Units are metres, with the 0.80 m side on the floor.
+box_config: box.yaml
 source: registered_box_lidar
 tracking_enabled: true
 tracking:
@@ -9,7 +9,6 @@ tracking:
   stationary_window_s: 2.0  # Accumulate sparse lid and side returns at a stop.
   residual_threshold_m: 0.028  # Surface fit tolerance for the field carton.
 window_max_age_s: 0.60  # Map observation only (multi-scan window).
-geometry_verified: true  # Registered box dimensions measured in the field.
 first_push: true
 first_push_face: auto
 # Forward request during the timed push. Go2 pushes harder with a larger
@@ -37,10 +36,4 @@ direct_push:
   stage_arrival_m: 0.15
   max_standoff_m: 1.20
   ignore_collision: true
-registry_reference: "Field box: measured 0.30 x 0.80 m footprint, 0.30 m height"
-boxes:
-  - id: box-1
-    dimensions_m: [0.30, 0.80, 0.30]
-    search_region: visible_scan
-    push_allowed: true
 contact_profile: go2_first_push.yaml

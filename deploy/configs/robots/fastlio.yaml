@@ -1,0 +1,43 @@
+# Swarm-LIO publishes sparse world-frame XYZ and odometry at the same scan end.
+network_interface: eth0
+sensor_profile: mid360s_lio
+map_frame: bot1/world
+base_frame: base_link
+lio_imu_frame: bot1/aft_mapped
+odom_topic: /bot1/lidar_slam/odom
+lidar_topic: /bot1/cloud_registered_sparse
+imu_topic: /bot1/imu
+imu_frame: livox_frame
+# Optional front RGB preview.
+front_video_topic: /frontvideostream
+rgb_topic: ""
+# bot1/world is reinitialized by Swarm-LIO. With null, estimate its floor
+# once at startup from the registered cloud while the robot is stationary.
+ground_z: 0.0
+# MID-360S optical origin in base_link from the nominal mount. In IMU
+# coordinates it is [-0.011, -0.02329, 0.04412] m, as used by Swarm-LIO.
+lidar_origin_offset_base_m: [0.187, 0.0, 0.138]
+# Nominal Go2 URDF base -> body IMU, official bracket -> optical origin,
+# then MID-360S optical origin -> internal IMU. Translation is unmeasured.
+mid360_mount:
+  imu_in_base_m: [0.187, 0.0, 0.138]
+  pitch_deg: 12.19
+lidar_max_range: 8.0
+pose_cloud_tolerance_s: 0.065  # maximum gyro offset from the paired scan/odometry stamp
+max_data_age_s: 0.4
+max_position_jump_m: 0.5
+max_orientation_jump_rad: 0.7
+# Button bit mask in wireless_remote bytes 2:4; choose after inspecting remote.
+takeover_button_mask: 4096
+sport_state_topic: rt/sportmodestate
+# 2026-10-27: operator confirmed 100 permits motion on this Go2 (Agile state).
+# SportModeState.error_code is not the SportClient RPC return code.
+# Only these device-specific state values may pass the telemetry state check.
+sport_state_motion_codes: [100]
+low_state_topic: rt/lowstate
+# 2026-12-01 真机标定（证据: delivery/acceptance-deploy-20261201/）：
+# imu_topic 改为桥接输出 /bot1/imu（原生 /livox/imu 时间基不符且 sensors.py 要求单发布者）。
+# aft_mapped=光学系，imu_in_base_m 与 lidar_origin_offset_base_m 取同值（=桥接 t，LioMount 严格互逆）。
+# pitch 12.19deg：世界地板拟合残差 -0.01deg（水平验证），IMU 重力 -11.56deg 交叉验证。
+# tz 0.138：tz=0.201 时世界地板 +0.063 → 0.201-0.063；使地板落 0、基座高读数=0.3104（固件常数）。
+# tx 0.187：ws_body2laser 同机标定值；最终以到场三组墙距实验核定。

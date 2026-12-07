@@ -36,10 +36,22 @@ work_dir="$(mktemp -d)"
 trap 'rm -rf -- "$work_dir"' EXIT
 manifest="$work_dir/files"
 source_info="$work_dir/.deploy-source.json"
-# Transfer and verify the same list, including all project configurations.
-git -C "$repo_dir" ls-files -co --exclude-standard -z > "$manifest"
+default_robot=deploy/configs/robot.yaml
+pathspec=()
+if [[ -L "$repo_dir/$default_robot" ]]; then
+    # The link selects a device's default. Its target YAML syncs with the code.
+    pathspec+=(":(exclude)$default_robot")
+fi
+git -C "$repo_dir" ls-files -co --exclude-standard -z -- "${pathspec[@]}" > "$manifest"
 # A working-tree cleanup can remove tracked files before the next commit.
 rsync "${options[@]}" "${list_options[@]}" --files-from="$manifest" "$repo_dir/" "$destination"
+if [[ -L "$repo_dir/$default_robot" ]]; then
+    changes=$(rsync "${options[@]}" --ignore-existing --relative --out-format='%i' "$repo_dir/./$default_robot" "$destination")
+    if [[ "$changes" == *'L+++++++++'* ]]; then
+        echo "初始化默认配置链接 $default_robot"
+        printf '%s\0' "$default_robot" >> "$manifest"
+    fi
+fi
 if [[ "$apply" == true ]]; then
     different=$(rsync -cln --out-format='%n' "${list_options[@]}" --files-from="$manifest" "$repo_dir/" "$destination")
     if [[ -n "$different" ]]; then
@@ -60,7 +72,7 @@ Path(output).write_text(json.dumps({'source_commit': commit, 'dirty_worktree': d
 META
 rsync "${options[@]}" "$source_info" "$destination"
 if [[ "$apply" == true ]]; then
-    echo "同步完成，已按内容复核全部项目文件。目标为 $destination"
+    echo "同步完成，已按本地文件内容复核代码和配置。目标为 $destination"
 else
     echo '预览完成。执行同一命令并加上 --apply 即可同步。'
 fi

@@ -5,18 +5,54 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
+BOX_FIELDS = {'boxes', 'geometry_verified', 'registry_reference'}
 
 
-def load(directory=None, *, interaction_path=None):
+def _profile_path(directory, category, selection):
+    path = Path(selection).expanduser()
+    if path.name == str(selection) and not path.suffix:
+        return directory / category / (path.name + '.yaml')
+    return path
+
+
+def _interaction_config(directory, selection):
+    task_path = directory / 'interaction.yaml'
+    path = task_path if selection is None else _profile_path(directory, 'boxes', selection)
+    payload = yaml.safe_load(path.read_text())
+    if isinstance(payload, dict) and 'box_config' in payload:
+        reference = payload['box_config']
+        if not isinstance(reference, str) or not reference.strip():
+            raise ValueError(f'{path}: box_config must name a box YAML file')
+        task_path, settings = path, payload
+        path = task_path.parent / reference
+        registry = yaml.safe_load(path.read_text())
+    elif selection is not None and isinstance(payload, dict) and 'boxes' in payload and payload.keys() <= BOX_FIELDS:
+        registry = payload
+        settings = yaml.safe_load(task_path.read_text())
+    else:
+        # Older deployments and saved scenes keep the whole task in one file.
+        return payload, path.parent, path
+    if not isinstance(settings, dict):
+        raise ValueError(f'{task_path} must contain an interaction configuration')
+    if not isinstance(registry, dict) or 'boxes' not in registry or registry.keys() - BOX_FIELDS:
+        raise ValueError(f'{path} must contain box registration fields')
+    task = {k: v for k, v in settings.items() if k != 'box_config' and k not in BOX_FIELDS}
+    return {**task, **registry}, task_path.parent, path
+
+
+def load(directory=None, *, robot_config=None, interaction_path=None):
     directory = Path(directory) if directory else ROOT / 'configs'
+    robot_path = directory / 'robot.yaml'
+    if robot_config is not None:
+        robot_path = _profile_path(directory, 'robots', robot_config)
     result = {}
     for name in ('robot', 'navigation', 'runtime'):
-        with (directory / f'{name}.yaml').open() as stream:
+        path = robot_path if name == 'robot' else directory / f'{name}.yaml'
+        with path.open() as stream:
             result[name] = yaml.safe_load(stream)
         if not isinstance(result[name], dict):
-            raise ValueError(f'{name}.yaml must contain a mapping')
-    path = Path(interaction_path) if interaction_path is not None else directory/'interaction.yaml'
-    payload = yaml.safe_load(path.read_text())
+            raise ValueError(f'{path} must contain a mapping')
+    payload, task_dir, registry_path = _interaction_config(directory, interaction_path)
     def validate(value, path='config'):
         if isinstance(value, dict):
             for key, item in value.items():
@@ -96,7 +132,7 @@ def load(directory=None, *, interaction_path=None):
     if nav['success_distance'] > .25 or nav['push_start_speed'] > nav['push_max_speed']:
         raise ValueError('Invalid goal tolerance or push speed range')
     from deploy.interaction.config import configure
-    result['interaction'] = configure(result, payload, path.parent, registry_path=path)
+    result['interaction'] = configure(result, payload, task_dir, registry_path=registry_path)
     return result
 
 

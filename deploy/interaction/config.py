@@ -104,13 +104,13 @@ def configure(config, payload, directory, *, registry_path=None):
                 or not any(row.get('push_allowed') is True for row in result['boxes'] if isinstance(row, dict))):
             raise ValueError('First push requires a registered, pushable LiDAR box')
         nav['interaction_enabled'] = True
-    requested = nav['interaction_enabled']
-    if result['tracking_enabled'] or requested or result['boxes']:
+    if result['tracking_enabled'] or nav['interaction_enabled'] or result['boxes']:
         from deploy.perception.registered_boxes import validate_tracking_config
         validated = validate_tracking_config(tracking_config(result))
         # Preserve only tracker knobs here; registration remains explicit.
         result['tracking'] = {k: v for k, v in validated.items()
-                              if k not in ('boxes', 'geometry_verified', 'registry_reference', 'use_box_top', 'any_face_top')}
+                              if k not in ('boxes', 'geometry_verified', 'registry_reference')
+                              and (k not in ('use_box_top', 'any_face_top') or k in result['tracking'])}
         for row in validated['boxes']:
             if isinstance(row['search_region'], str) or nav.get('expand_map'):
                 continue
@@ -123,6 +123,11 @@ def configure(config, payload, directory, *, registry_path=None):
             if not (xlim[0] <= x0 < x1 <= xlim[1] and ylim[0] <= y0 < y1 <= ylim[1]):
                 raise ValueError('Registered search_region must lie inside the navigation map')
         result['boxes'] = validated['boxes']
+    # A tracking-only registry has no contact action to offer the navigator.
+    if (result['tracking_enabled'] and result['boxes'] and result['contact_profile'] is None
+            and not any(row['push_allowed'] for row in result['boxes'])):
+        nav['interaction_enabled'] = False
+    requested = nav['interaction_enabled']
     if requested and not result['geometry_verified']:
         raise ValueError('Registered interaction requires verified measured box geometry and tracking')
     profile = result['contact_profile']
@@ -176,9 +181,9 @@ def configure(config, payload, directory, *, registry_path=None):
 
 
 def tracking_config(settings):
-    return {**settings['tracking'], 'boxes': settings['boxes'],
-            'use_box_top': settings.get('first_push_face') in ('auto', 'upper_short_end'),
+    return {'use_box_top': settings.get('first_push_face') in ('auto', 'upper_short_end'),
             'any_face_top': settings.get('first_push_face') == 'auto',
+            **settings['tracking'], 'boxes': settings['boxes'],
             'geometry_verified': settings['geometry_verified'],
             'registry_reference': settings['registry_reference']}
 
