@@ -510,6 +510,14 @@ class NavigationController:
                               f"箱前间隙为 {event['nose_gap_m']*100:.0f} 厘米。", flush=True)
                     if kind == 'post_push_buffer_recovery':
                         print('Go2 在障碍膨胀区内，正在调整站位。', flush=True)
+                    if kind == 'post_push_retreat_planned':
+                        print(f"推后仍在膨胀区，核对后方净空，本段计划后退 {event['distance_m']*100:.0f} cm。", flush=True)
+                    if kind == 'post_push_retreat_braking':
+                        cause = {'at_target': '已到本段退点', 'rear_blocked': '后方净空不足',
+                                 'rear_unobserved': '当前点云看不到退点后缘', 'rear_scan_unavailable': '等待新观测',
+                                 'origin_braking': '已到推前站位的刹停距离', 'push_line_lost': '已偏离来路',
+                                 'retreat_timeout': '本段后退超时'}[event['reason']]
+                        print(f"{cause}，后退停车，等待停稳后重扫。", flush=True)
                     if kind == 'upper_short_end_fallback':
                         print('当前场景没有可用的上方短端面，自动改为在全部实测箱面中选择可执行推面。', flush=True)
                     if kind == 'push_face_rejected':

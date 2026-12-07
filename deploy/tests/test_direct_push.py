@@ -357,3 +357,129 @@ def test_direct_timed_push_keeps_pushing_after_the_approach_budget():
     assert engine.status == 'running' and engine.phase == 'timed_push'
     assert push.face_reached_at == pytest.approx(push.sdk_started_at + push.approach_timeout)
     assert engine.interaction_command['forward_duration_s'] <= initial + 1e-9
+
+
+def released_field_push(travel):
+    engine, plan = engine_at_face(gap=0.)
+    engine.observe(observation(points=[(1.5, -1., .01)], position=engine.position), engine.now,
+                   [engine.layers.detected_boxes[plan.box_id]])
+    engine.phase = 'direct_align'
+    engine._approach_box_face(None)
+    push = engine.skill.timed_push
+    engine.push_speed_sent(plan.box_id, interaction_id=engine.interaction_command['id'], worker_at=engine.now)
+    engine.position[0] += travel
+    for _ in range(40):
+        engine.now += .1
+        engine._timed_push_step()
+        if engine.execution.awaiting_stop:
+            break
+    assert engine.execution.awaiting_stop and engine.post_push_retreat is None
+    engine.interaction_stopped(engine.now)
+    assert engine.phase == 'post_push_reobserve'
+    np.testing.assert_allclose(engine.post_push_retreat.origin, push.origin)
+    return engine
+
+
+def survey_retreat_floor(engine, *, inflated, rear=None):
+    layers = engine.layers
+    layers.observed[:] = True
+    layers.evidence.log_odds[:] = -4.
+    if inflated:
+        # The side wall lies outside the feet but within global route clearance.
+        engine.planner.navigation_route_radius = .5
+        layers.evidence.log_odds[engine.planner.cell((0., .40))[0], :] = 4.
+    if rear:
+        cell = engine.planner.cell((engine.position[0] - .45, 0.))
+        if rear == 'unknown':
+            layers.observed[cell] = False
+        else:
+            layers.evidence.log_odds[cell] = 4.
+    layers._latest_static = layers.evidence.occupied_mask()
+    layers.refresh_global()
+    layers._bind_local()
+
+
+def retreat_tick(engine, step, x, *, vx=0., stamp=None, see_rear=True):
+    now = engine.now + .1
+    points = [(1.5, -1., .01)]
+    if see_rear:
+        points.append((x-1.5, -.18, .25))
+    packet = observation(step, (x, 0., .3), (vx, 0., 0.), points=points)
+    packet['sensors']['lidar']['position'] = np.array([x, 0., .4])
+    packet['lidar_captured_at'] = now if stamp is None else stamp
+    return engine.update(packet, now)
+
+
+def test_field_retreat_skips_clear_floor(monkeypatch):
+    engine = released_field_push(.32)
+    survey_retreat_floor(engine, inflated=False)
+    monkeypatch.setattr(engine, '_decide', lambda recognition: np.zeros(3))
+    retreat_tick(engine, 1, .32)
+    assert engine.phase == 'decide' and engine.post_push_retreat is None
+
+
+def test_field_retreat_handles_front_foot_overlap_outside_the_circular_route_buffer():
+    engine = released_field_push(.32)
+    survey_retreat_floor(engine, inflated=False)
+    engine.layers.evidence.log_odds[engine.planner.cell((.77, 0.))] = 4.
+    retreat_tick(engine, 1, .32)
+    assert not engine._tracker_route_start_blocked(engine.layers.current_boxes)
+    assert engine.phase == 'post_push_retreat'
+    assert retreat_tick(engine, 2, .32)[0] < 0.
+
+
+@pytest.mark.parametrize('rear', ['occupied', 'unknown', 'no_current_ray'])
+def test_field_retreat_stops_for_a_newly_blocked_rear(rear):
+    engine = released_field_push(.32)
+    survey_retreat_floor(engine, inflated=True)
+    retreat_tick(engine, 1, .32)
+    assert engine.phase == 'post_push_retreat'
+    assert retreat_tick(engine, 2, .32)[0] < 0.
+    survey_retreat_floor(engine, inflated=True, rear=None if rear == 'no_current_ray' else rear)
+    np.testing.assert_array_equal(retreat_tick(engine, 3, .32, see_rear=rear != 'no_current_ray'), np.zeros(3))
+    assert engine.phase == 'post_push_retreat_settle' and not engine.post_push_retreat.allow_step
+    assert engine.events[-1]['reason'] == ('rear_unobserved' if rear == 'no_current_ray' else 'rear_blocked')
+    engine.pause()
+    assert engine.post_push_retreat is None
+
+
+@pytest.mark.parametrize('cleared_after_first_step', [False, True])
+def test_field_retreat_stops_rescans_and_caps_the_final_step_at_the_actual_push_origin(cleared_after_first_step):
+    engine = released_field_push(.30)
+    survey_retreat_floor(engine, inflated=True)
+    command = np.zeros(3)
+    x = .30
+    planned = []
+    scans_after_stop = []
+    start_pose = engine.post_push_retreat.origin.copy()
+    for step in range(1, 180):
+        previous = engine.phase
+        x += .1 * command[0]
+        stopped_at = engine.post_push_retreat.scan_after
+        # The first scan delivered after settling was captured before it.
+        stamp = stopped_at if previous == 'post_push_reobserve' and stopped_at not in scans_after_stop else None
+        if stamp is not None:
+            scans_after_stop.append(stamp)
+            if len(scans_after_stop) == 2 and cleared_after_first_step:
+                survey_retreat_floor(engine, inflated=False)
+        command = retreat_tick(engine, step, x, vx=command[0], stamp=stamp)
+        if stamp is not None:
+            assert engine.phase == 'post_push_reobserve'
+            np.testing.assert_array_equal(command, np.zeros(3))
+        if previous == 'post_push_reobserve' and engine.phase == 'post_push_retreat':
+            planned.append((x, engine.post_push_retreat.target[0]))
+        if any(event['event'] == 'post_push_navigation_resumed' for event in engine.events):
+            break
+        assert command[0] <= 0. and command[1] == command[2] == 0. and x >= start_pose[0]
+    assert engine.phase not in ('post_push_retreat', 'post_push_retreat_settle', 'post_push_reobserve')
+    assert planned[0] == pytest.approx((.30, .10))
+    if cleared_after_first_step:
+        assert len(planned) == 1 and len(scans_after_stop) == 2
+        assert engine.post_push_retreat is None and .10 <= x <= .115
+        return
+    assert len(planned) == 2 and len(scans_after_stop) == 3
+    assert planned[1][1] == pytest.approx(0.)
+    assert 0 <= x <= .015
+    unsafe_exit = ({'move_by_speed': [-.35, 0., 0.]}, {'target': [-.2, 0.]})
+    alternative = engine._bounded_post_push_exit(unsafe_exit, engine.layers.current_boxes)
+    assert alternative is None or alternative[1]['target'][0] >= 0.

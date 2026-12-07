@@ -126,6 +126,7 @@ def load(directory=None, *, robot_config=None, interaction_path=None):
                 or not all(type(code) is int and 0 <= code <= 0xffffffff for code in codes)):
             raise ValueError('sport_state_motion_codes must be a nonempty list of reviewed uint32 state values')
     nav, control = result['navigation'], result['runtime']['control']
+    nav['command_ttl_s'] = control['command_ttl_s']
     if nav['max_forward_speed'] > control['max_vx'] or nav['max_lateral_speed'] > control['max_vy'] or nav['max_yaw_speed'] > control['max_wz']:
         raise ValueError('Navigation velocity limits exceed SDK control limits')
     if nav['linear_acceleration'] > control['acceleration'] or nav['yaw_acceleration'] > control['angular_acceleration']:

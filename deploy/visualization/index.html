@@ -243,7 +243,7 @@ async function poll(){if(polling)return;polling=true;clearTimeout(pollTimer);$('
   }
   $('interaction').textContent=details.join('\n');
   const choices={recover:'正在脱离膨胀区',navigate:'沿路线走',push:'已选择推箱',explore:'正在探路',wait:'等待可走的路',failed:'找不到可走的路'};
-  const phases={inspect_blocking_box:'面向箱体补扫',observe_box_candidate:'停车确认疑似箱顶',recheck_lid:'原地复核箱顶和落点',box_approach:'前往箱边',box_stage_brake:'前进停滞，刹停复核站位',box_stage_translate:'横移到原定站位',box_turn:'转向选定箱面',box_confirm:'已转正，等新的箱面扫描',turn_at_stage:'转向选定箱面',first_push_wait_scan:'停稳核对箱面',first_push_review:'停稳复测箱位',engage:'接近箱面',push:'推箱中',settle_contact:'停稳核对箱面',timed_push:'定时向前推箱',push_settle:'推后停稳',post_push_reobserve:'推后停稳，等待新点云',first_push_stop:'停止推箱'};
+  const phases={inspect_blocking_box:'面向箱体补扫',observe_box_candidate:'停车确认疑似箱顶',recheck_lid:'原地复核箱顶和落点',box_approach:'前往箱边',box_stage_brake:'前进停滞，刹停复核站位',box_stage_translate:'横移到原定站位',box_turn:'转向选定箱面',box_confirm:'已转正，等新的箱面扫描',turn_at_stage:'转向选定箱面',first_push_wait_scan:'停稳核对箱面',first_push_review:'停稳复测箱位',engage:'接近箱面',push:'推箱中',settle_contact:'停稳核对箱面',timed_push:'定时向前推箱',push_settle:'推后停稳',post_push_retreat:'推后沿原路后退',post_push_retreat_settle:'后退停车，等待停稳',post_push_reobserve:'推后停稳，等待新点云',first_push_stop:'停止推箱'};
   $('task').textContent=[data.status?.mode,data.status?.state,phases[data.map?.phase]||data.map?.phase,
    data.map?.decision?.reason==='inspect_blocking_box'?'去箱边补看推面':choices[data.map?.decision?.kind],
    skill?`${skill.object_id} · ${phases[skill.state]||skill.state}`:null].filter(Boolean).join(' · ');
