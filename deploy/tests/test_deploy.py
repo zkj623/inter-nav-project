@@ -26,16 +26,6 @@ def test_default_motion_configuration_accepts_automatic_floor_estimation():
     assert not any(key.endswith('_verified') for key in config['robot'])
     check_motion_configuration(config)
 
-def test_timeout_latches_and_late_packets_cannot_restart():
-    guard = CommandGuard(load()['runtime']['control'])
-    guard.arm(10.)
-    assert guard.submit([.15, 0, 0], 10., 10.3, 10.)
-    assert guard.tick(10.1)[0] > 0
-    assert guard.tick(10.4) is None
-    assert guard.reason == 'command_timeout'
-    assert not guard.submit([.15, 0, 0], 10.5, 10.8, 10.5)
-    assert guard.tick(10.6) is None
-
 @pytest.mark.parametrize('command', [[float('nan'), 0, 0], [1, 2], [0, float('inf'), 0]])
 def test_invalid_commands_latch_off(command):
     guard = CommandGuard(load()['runtime']['control'])

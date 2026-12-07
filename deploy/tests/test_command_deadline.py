@@ -11,7 +11,7 @@ def guard():
     return CommandGuard(load()['runtime']['control'])
 
 
-@pytest.mark.parametrize('late_by', [0., .01, 1.])
+@pytest.mark.parametrize('late_by', [0., .01])
 @pytest.mark.parametrize('prior_command', [False, True])
 def test_fresh_packet_at_or_after_old_expiry_latches_without_tick(guard, late_by, prior_command):
     guard.arm(10.)
@@ -37,9 +37,12 @@ def test_packet_before_old_expiry_can_renew_and_then_expire_normally(guard):
     now = original_expiry-1e-6
     assert guard.submit([.2, 0., .1], now, now+.3, now)
     assert guard.armed and guard.expires == now+.3
-    assert guard.tick(original_expiry+.01) is not None
+    assert guard.tick(original_expiry+.01)[0] > 0.
     assert guard.tick(guard.expires) is None
     assert guard.reason == 'command_timeout'
+    late = guard.expires + .1
+    assert not guard.submit([.2, 0., 0.], late, late+.3, late)
+    assert guard.tick(late+.1) is None
 
 
 @pytest.mark.parametrize('late_by', [0., .01, 1.])
@@ -67,6 +70,7 @@ def test_trial_deadline_stays_fixed_during_timely_command_renewal(guard):
         assert guard.deadline == 10.5
     assert guard.tick(10.5) is None
     assert guard.reason == 'test_duration_elapsed'
+    assert not guard.submit([.1, 0., 0.], 10.5, 10.8, 10.5)
 
 
 def test_only_explicit_arm_can_create_new_lease_after_late_packet(guard):

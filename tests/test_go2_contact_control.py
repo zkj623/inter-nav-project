@@ -1,22 +1,24 @@
 import unittest
 import numpy as np
 from grutopia_extension.interactive_navigation.go2_contact_control import (
-    contact_centering_velocity,contact_braking_required,contact_pose_ready)
+    ContactAlignmentGate, contact_axis_delta, contact_braking_required,
+    contact_centering_velocity, contact_pose_ready)
 
 
 class ContactControlTests(unittest.TestCase):
-    def test_small_side_component_is_corrected_before_forward_contact(self):
-        # The previous normalized .25 request gave only .024 m/s sideways.
-        velocity=contact_centering_velocity((-.40,-.04),(-1,0),.25)
-        np.testing.assert_allclose(velocity,(0,-.35))
-
-    def test_centered_contact_advances_without_diagonal_motion(self):
-        velocity=contact_centering_velocity((-.20,-.02),(-1,0),.25)
-        np.testing.assert_allclose(velocity,(-.25,0))
-
-    def test_reverse_and_rotated_contacts_keep_the_correct_world_axis(self):
-        np.testing.assert_allclose(contact_centering_velocity((.20,0),(-1,0),.25),(.35,0))
-        np.testing.assert_allclose(contact_centering_velocity((-.05,.20),(0,1),.25),(-.35,0))
+    def test_centering_velocity_uses_the_selected_world_axis(self):
+        # Automatic selection corrects lateral drift before advancing to the box.
+        for delta, direction, axis, expected in (
+            ((-.40, -.04), (-1, 0), None, (0, -.35)),
+            ((-.20, -.02), (-1, 0), None, (-.25, 0)),
+            ((.20, 0), (-1, 0), None, (.35, 0)),
+            ((-.05, .20), (0, 1), None, (-.35, 0)),
+            ((.20, .05), (1, 0), 'longitudinal', (.25, 0)),
+            ((.20, .05), (1, 0), 'lateral', (0, .35)),
+        ):
+            with self.subTest(delta=delta, direction=direction, axis=axis):
+                velocity = contact_centering_velocity(delta, direction, .25, axis=axis)
+                np.testing.assert_allclose(velocity, expected)
 
     def test_braking_starts_before_the_old_half_second_threshold(self):
         self.assertTrue(contact_braking_required((-.18,0),(-.20,0)))
@@ -27,6 +29,19 @@ class ContactControlTests(unittest.TestCase):
         self.assertTrue(contact_pose_ready((4.316,0),np.pi,(3.3,0),(.85,.65,.7),(-1,0),.40,.08))
         self.assertFalse(contact_pose_ready((4.12,0),np.pi,(3.3,0),(.85,.65,.7),(-1,0),.40,.08))
         self.assertFalse(contact_pose_ready((4.316,.10),np.pi,(3.3,0),(.85,.65,.7),(-1,0),.40,.08))
+
+    def test_forward_standoff_error_cannot_hide_lateral_stopping_distance(self):
+        delta=np.array([.20,.06]);velocity=np.array([0.,.20])
+        self.assertFalse(contact_braking_required(delta,velocity,horizon=.4))
+        self.assertTrue(contact_braking_required(contact_axis_delta(delta,[1,0],'lateral'),velocity,horizon=.4))
+
+    def test_settle_waits_for_motion_but_does_not_interrupt_an_active_correction(self):
+        gate=ContactAlignmentGate()
+        self.assertTrue(gate.settling_required('lateral',0,measured_speed=.3))
+        self.assertTrue(gate.settling_required('lateral',101,measured_speed=.15))
+        self.assertFalse(gate.settling_required('lateral',120,measured_speed=.02))
+        self.assertFalse(gate.settling_required('lateral',121,measured_speed=.3))
+        self.assertTrue(gate.settling_required('yaw',122,measured_speed=.3))
 
 
 if __name__=='__main__':unittest.main()

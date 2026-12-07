@@ -72,11 +72,8 @@ python reproduction/prepare_assets.py \
 
 ```bash
 python delivery/verify_delivery.py
-QWEN3_WORKER_LOG="$PWD/.qwen-worker-test.log" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q -rs tests/ \
-  --deselect=tests/test_interaction_navigation_camera.py::ThirdPersonCameraPlacementTest::test_g1_third_person_is_close_and_elevated
+QWEN3_WORKER_LOG="$PWD/.qwen-worker-test.log" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q -rs tests/
 ```
-
-G1 摄像机用例不属于本 Go2 交付范围。若当前测试类名与上述不同，使用 `--collect-only` 核对后指定节点；历史测试结果不能替代本机的真实输出。
 
 ## 4. 执行任务
 

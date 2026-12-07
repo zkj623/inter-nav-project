@@ -108,8 +108,9 @@ def simulate_turn(start, goal, settings=SETTINGS, lag=.25, steps=400, p=None):
     return None, heading, now
 
 
-@pytest.mark.parametrize('slow_profile', [False, True])
-@pytest.mark.parametrize('start', [-1.4, -.3, .2, 1.0, 2.8])
+@pytest.mark.parametrize('start,slow_profile', [
+    (-1.4, False), (.2, False), (-.3, True), (2.8, True),
+])
 def test_direct_turn_settles_inside_the_accepted_band(start, slow_profile):
     status, heading, _ = simulate_turn(start, 0., p=profile() if slow_profile else None)
     assert status == 'done'

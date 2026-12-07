@@ -1,5 +1,8 @@
+import json
 import math
 import unittest
+
+import numpy as np
 
 from grutopia_extension.interactive_navigation.go2_attitude_recovery import NavigationAttitudeRecovery
 from grutopia_extension.interactive_navigation.go2_rollout_health import Go2RolloutHealth
@@ -26,6 +29,21 @@ class AttitudeRecoveryTests(unittest.TestCase):
             self.assertEqual(s.update([0,0,.4],quaternion(tilt))['state'],'hold')
         self.assertEqual(s.update([0,0,.4],quaternion(9.))['state'],'released')
         self.assertFalse(s.active)
+
+    def test_plateau_true_and_false_are_native_json_booleans(self):
+        for varying in (False, True):
+            with self.subTest(varying=varying):
+                recovery = self.make()
+                position = np.array([0., 0., .42])
+                recovery.update(position, quaternion(20.))
+                for index in range(6):
+                    tilt = 14. if varying and index % 2 else 12.
+                    detail = recovery.update(position, np.array(quaternion(tilt)))
+                    saved = json.loads(json.dumps(detail))
+                    self.assertIs(type(detail['settled']), bool)
+                    self.assertIs(saved['settled'], detail['settled'])
+                self.assertEqual(detail['state'], 'hold' if varying else 'released')
+                self.assertIs(detail['settled'], not varying)
 
     def test_level_but_still_sliding_does_not_resume(self):
         s=self.make();s.update([0,0,.4],quaternion(20.))

@@ -41,12 +41,39 @@ def test_small_pose_oscillation_does_not_alternate_move_and_brake():
         assert np.linalg.norm(command[:2])>=.20
 
 
-def test_interior_turn_pose_can_still_begin_braking():
+def test_braking_drift_within_valid_turn_space_does_not_restart_translation():
     planner,position,heading,goal=observed_stage()
     stage=LocalStagingControl(position,heading,goal,planner,[],0.)
-    interior=position+np.array([.075,0.])
+    limiter=VelocitySlewLimiter()
+    interior=position+np.array([.075,0.]);edge=position+np.array([.003,0.])
+    assert body_rotation_clear(planner,[],edge,heading,goal,margin=stage.selector.stage_margin)
     for offset in [(-.025,-.025),(-.025,.025),(.025,-.025),(.025,.025)]:
         assert body_rotation_clear(planner,[],interior+offset,heading,goal,margin=stage.selector.stage_margin)
-    command,state=stage.update(interior,heading,planner,[],VelocitySlewLimiter(),.01)
-    assert state['staging_phase']=='staging_brake'
+    command,state=stage.update(interior,heading,planner,[],limiter,.01)
     np.testing.assert_array_equal(command,np.zeros(3))
+    assert state['staging_phase']=='staging_brake'
+    stage.update(edge,heading,planner,[],limiter,.10)
+    _,state=stage.update(edge,heading,planner,[],limiter,.24)
+    assert state['staging_phase']=='staging_turn'
+
+
+def test_forced_initial_braking_cannot_skip_interior_admission():
+    planner,position,heading,goal=observed_stage()
+    stage=LocalStagingControl(position,heading,goal,planner,[],0.)
+    limiter=VelocitySlewLimiter();stage.phase='staging_brake'
+    edge=position+np.array([.003,0.])
+    stage.update(edge,heading,planner,[],limiter,.01)
+    _,state=stage.update(edge,heading,planner,[],limiter,.24)
+    assert state['staging_phase']=='staging_move'
+
+
+def test_losing_actual_turn_clearance_revokes_the_previous_admission():
+    planner,position,heading,goal=observed_stage()
+    stage=LocalStagingControl(position,heading,goal,planner,[],0.)
+    limiter=VelocitySlewLimiter()
+    interior=position+np.array([.075,0.]);edge=position+np.array([.003,0.])
+    assert not body_rotation_clear(planner,[],position,heading,goal,margin=stage.selector.stage_margin)
+    stage.update(interior,heading,planner,[],limiter,.01)
+    stage.update(position,heading,planner,[],limiter,.10)
+    _,state=stage.update(edge,heading,planner,[],limiter,.24)
+    assert state['staging_phase']=='staging_move'

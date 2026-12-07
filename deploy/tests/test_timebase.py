@@ -74,6 +74,100 @@ def test_source_drift_or_jump_is_not_followed_to_hide_bad_ages():
     assert bridge.metadata['source_anchor_ns'] == EPOCH_NS
 
 
+def samples(source_ns=EPOCH_NS):
+    # 3 seconds of observations. LiDAR has 60 ms additional pipeline delay.
+    return {
+        'odom': [(MONO_NS+i*100_000_000, source_ns+i*100_000_000) for i in range(31)],
+        'lidar': [(MONO_NS+i*200_000_000+60_000_000, source_ns+i*200_000_000)
+                  for i in range(16)],
+    }
+
+
+@pytest.mark.parametrize('source_ns', [EPOCH_NS, 1_000_000_000], ids=['wall-clock', 'uptime'])
+def test_relative_bootstrap_works_without_wall_epoch_and_retains_reserve(source_ns):
+    bridge = SourceTimeBridge.from_samples(samples(source_ns))
+    assert bridge.captured_at(source_ns, MONO_NS, .4) == pytest.approx(9.95)
+    assert bridge.captured_at(source_ns, MONO_NS+60_000_000, .4) == pytest.approx(9.95)
+    metadata = bridge.metadata
+    assert metadata['receipt_offset_estimation']
+    assert metadata['unknown_baseline_delay'] and not metadata['absolute_age_verified']
+    assert metadata['delay_reserve_s'] == .05
+    assert not metadata['delay_reserve_is_measured_bound']
+    assert metadata['bootstrap_sample_counts'] == {'odom': 31, 'lidar': 16}
+
+
+def test_fixed_mapping_rejects_later_delay_and_does_not_absorb_a_pause():
+    bridge = SourceTimeBridge.from_samples(samples())
+    metadata = bridge.metadata
+    stamp = EPOCH_NS+4_000_000_000
+    first = bridge.captured_at(stamp, MONO_NS+4_010_000_000, .4)
+    delayed = bridge.captured_at(stamp, MONO_NS+4_300_000_000, .4)
+    assert first == delayed
+    with pytest.raises(ValueError, match='stale'):
+        bridge.captured_at(stamp, MONO_NS+4_360_000_000, .4)
+    with pytest.raises(ValueError, match='stale'):
+        bridge.captured_at(stamp, MONO_NS+6_000_000_000, .4)
+    with pytest.raises(ValueError, match='stale'):
+        bridge.captured_at(EPOCH_NS+3_000_000_000, MONO_NS+4_000_000_000, .4)
+    assert bridge.metadata == metadata
+
+
+@pytest.mark.parametrize('change,match', [
+    ('missing', 'both odom and lidar'), ('few', 'insufficient'),
+    ('short', 'too short'), ('repeated', 'non-increasing'),
+    ('jump', 'offset spread'), ('gap', 'receive gap'),
+    ('one_old_start', 'offset spread'),
+    ('stopped_lidar', 'stream stopped'), ('old_lidar', 'stale'),
+    ('future_lidar', 'clock mismatch'),
+])
+def test_bad_bootstrap_windows_are_rejected(change, match):
+    values = samples()
+    if change == 'missing':
+        del values['lidar']
+    elif change == 'few':
+        values['odom'] = values['odom'][:19]
+    elif change == 'short':
+        values['odom'] = values['odom'][:25]
+    elif change == 'repeated':
+        values['odom'][4] = (values['odom'][4][0], values['odom'][3][1])
+    elif change == 'jump':
+        values['odom'][15:] = [(r, s+100_000_000) for r, s in values['odom'][15:]]
+    elif change == 'one_old_start':
+        r, s = values['odom'][0]
+        values['odom'][0] = (r, s-2_000_000_000)
+    elif change == 'gap':
+        values['odom'] = values['odom'][:5] + values['odom'][10:]
+    elif change == 'stopped_lidar':
+        values['lidar'] = values['lidar'][:2]
+    elif change == 'old_lidar':
+        values['lidar'] = [(r, s-400_000_000) for r, s in values['lidar']]
+    elif change == 'future_lidar':
+        values['lidar'] = [(r, s+500_000_000) for r, s in values['lidar']]
+    with pytest.raises(ValueError, match=match):
+        SourceTimeBridge.from_samples(values)
+
+
+def test_common_constant_backlog_is_unidentifiable_and_never_certified():
+    fresh = samples()
+    old = {kind: [(r, s-2_000_000_000) for r, s in entries]
+           for kind, entries in fresh.items()}
+    before = SourceTimeBridge.from_samples(fresh)
+    after = SourceTimeBridge.from_samples(old)
+    # One-way samples cannot distinguish 2-second common backlog from a clock
+    # offset. This test documents that limit instead of asserting false safety.
+    assert before.captured_at(EPOCH_NS, MONO_NS, .4) == after.captured_at(
+        EPOCH_NS-2_000_000_000, MONO_NS, .4)
+    assert after.metadata['unknown_baseline_delay']
+    assert after.metadata['absolute_age_verified'] is False
+
+
+def test_age_reserve_does_not_widen_future_tolerance():
+    bridge = SourceTimeBridge.from_samples(samples())
+    with pytest.raises(ValueError, match='clock mismatch'):
+        bridge.captured_at(EPOCH_NS+4_060_000_000, MONO_NS+4_000_000_000, .4)
+    assert bridge.captured_at(EPOCH_NS+4_040_000_000, MONO_NS+4_000_000_000, .4) <= 14.
+
+
 def fake_ros(monkeypatch, *, sim_time=False, silent=False, sample=None):
     state = SimpleNamespace(wall_ns=2_000_000_000, clock_reads=0, destroyed=False,
                             shutdown=False, mono_ns=MONO_NS, subscriptions=[], removed=[])
@@ -141,17 +235,8 @@ def test_sensor_bootstraps_with_wrong_wall_date_and_keeps_fixed_reference(monkey
         assert {topic for topic, _ in state.subscriptions} == expected_topics
         assert sensors.timebase.metadata['receipt_offset_estimation'] is True
         assert sensors._stamp(message(stamp + 20_000_000))[1] == pytest.approx(expected + .02)
-    finally:
-        sensors.close()
-
-
-def test_sensor_delayed_message_after_bootstrap_is_rejected(monkeypatch):
-    state = fake_ros(monkeypatch)
-    sensors = RosSensors(dict(load()['robot'], ground_z=0.))
-    try:
-        current = EPOCH_NS + state.mono_ns - MONO_NS
         with pytest.raises(ValueError, match='stale'):
-            sensors._stamp(message(current - 1_000_000_000))
+            sensors._stamp(message(stamp - 1_000_000_000))
     finally:
         sensors.close()
 

@@ -1,5 +1,7 @@
 import numpy as np
-from grutopia_extension.interactive_navigation.go2_interaction_motion import goal_within_tolerance,goal_braking_entry_ready
+import pytest
+from grutopia_extension.interactive_navigation.go2_interaction_motion import (
+    GO2_GOAL_TOLERANCE_M, MeasuredStopGate, goal_braking_entry_ready, goal_within_tolerance)
 from grutopia_extension.interactive_navigation.side_push_navigation import SidePushPlanner
 from grutopia_extension.interactive_navigation.smooth_go2_navigation import SmoothExplorationTracker,VelocitySlewLimiter
 
@@ -13,8 +15,30 @@ def setup(goal=(.26,0.),marked=True,native=True):
     return p,l,t
 
 
+@pytest.mark.parametrize('distance,inside', [
+    (0., True), (.249999, True), (.25, False), (.251, False),
+    (-.01, False), (float('nan'), False), (float('inf'), False),
+])
+def test_requested_goal_range_has_one_strict_boundary(distance,inside):
+    assert GO2_GOAL_TOLERANCE_M==.25
+    assert goal_within_tolerance(distance) is inside
+
+
+def test_inside_goal_range_still_requires_actual_stopping_and_stability():
+    goal=np.array([3.3,1.4]);position=np.array([3.3,1.18,.334])
+    assert goal_within_tolerance(np.linalg.norm(position[:2]-goal))
+    stop=MeasuredStopGate()
+    assert not stop.update(position,[.15,0.,0.],[0.,0.,0.],1.,0.)
+    assert not stop.update(position,[0.,0.,0.],[0.,0.,0.],1.,.1)
+    assert stop.update(position,[0.,0.,0.],[0.,0.,0.],1.,.51)
+    # A settled pose outside the requested bound cannot be counted after drift.
+    drifted=np.array([3.3,1.14,.334])
+    assert not stop.update(drifted,[0.,0.,0.],[0.,0.,0.],1.,.52)
+    assert stop.update(drifted,[0.,0.,0.],[0.,0.,0.],1.,.93)
+    assert not goal_within_tolerance(np.linalg.norm(drifted[:2]-goal))
+
+
 def test_native_stop_starts_inside_the_unchanged_acceptance_boundary():
-    assert goal_within_tolerance(.249) and not goal_within_tolerance(.25)
     assert not goal_braking_entry_ready(.249,native=True)
     assert goal_braking_entry_ready(.199,native=True)
     assert goal_braking_entry_ready(.249,native=False)

@@ -8,7 +8,6 @@ import pytest
 
 from deploy.app.config import load
 from deploy.robot.motion import MotionProcess, UnitreeSport, _worker
-from deploy.robot.safety import CommandGuard
 from deploy.tests.test_deploy import FakeSport
 from deploy.tests.test_motion_acceptance import telemetry_only_sport
 
@@ -136,17 +135,6 @@ def test_sdk_status_exposes_current_buttons_and_keeps_latch_after_release():
     assert released['state_code'] == 100 and released['stationary']
     sdk.state.velocity[0] = float('nan')
     assert sdk.telemetry(time.monotonic())['velocity'][0] is None
-
-
-def test_nonrenewable_deadline_survives_fresh_commands():
-    guard = CommandGuard(load()['runtime']['control'])
-    guard.arm(10., duration_s=.5)
-    for now in (10., 10.2, 10.4):
-        assert guard.submit([.1,0,0], now, now+.3, now)
-        assert guard.tick(now) is not None
-    assert guard.tick(10.5) is None
-    assert guard.reason == 'test_duration_elapsed'
-    assert not guard.submit([.1,0,0], 10.5, 10.8, 10.5)
 
 
 @pytest.mark.parametrize('duration,expected_duration,lower_limits', [
