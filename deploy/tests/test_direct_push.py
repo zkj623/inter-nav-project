@@ -11,6 +11,7 @@ from deploy.app.navigation import NavigationEngine
 from deploy.interaction.config import DIRECT_PUSH_DEFAULTS, direct_push_settings
 from deploy.interaction.direct_push import DIRECT_SIDESTEP_SECONDS, DirectSidestep, DirectTurn, nose_landing
 from deploy.interaction.execution import FIELD_SIDESTEP_SECONDS
+from deploy.interaction.exploration import PushContinuation
 from deploy.interaction.first_push import RegisteredFacePlanner, timed_stroke_distance
 from deploy.interaction.profile import ContactProfile
 from deploy.robot.safety import CommandGuard
@@ -49,6 +50,8 @@ def test_absent_or_disabled_direct_push_keeps_the_legacy_pipeline(payload):
 @pytest.mark.parametrize('payload,face,match', [
     ({'enabled': True, 'typo': 1}, 'auto', 'Unknown'),
     ({'enabled': True}, None, 'first_push_face'),
+    ({'enabled': True, 'distance_mode': 'height'}, 'auto', 'distance_mode'),
+    ({'enabled': True, 'extra_push_m': -.05}, 'auto', 'extra_push_m'),
     ({'enabled': True, 'push_distance_m': 5.}, 'auto', 'push_distance_m'),
     ({'enabled': True, 'min_push_distance_m': 1., 'push_distance_m': .5}, 'auto', 'exceeds'),
     ({'enabled': True, 'yaw_tolerance_deg': 15., 'settled_yaw_tolerance_deg': 10.}, 'auto', 'contain'),
@@ -165,13 +168,41 @@ def test_direct_sidestep_is_a_pure_fixed_speed_stride_until_the_distance_is_cove
 def test_direct_strokes_plan_only_the_box_travel_longest_first():
     p = profile()
     planner = RegisteredFacePlanner(np.ones((40, 40), bool), [[-1, 1], [-1, 1]], resolution=.1)
-    legacy, braking = planner.stroke_requests(.6, p)
+    legacy, braking = planner.stroke_requests(.6, p, .47)
     assert legacy[0] == pytest.approx(timed_stroke_distance(.40*4/3, .6)) and braking > .5
     planner.direct_push = SETTINGS
-    strokes, reserve = planner.stroke_requests(.6, p)
+    strokes, reserve = planner.stroke_requests(.6, p, .47)
     assert strokes[0] == SETTINGS['push_distance_m'] and strokes == sorted(strokes, reverse=True)
     assert min(strokes) >= SETTINGS['min_push_distance_m'] - 1e-9
     assert reserve == p.stop_margin_m
+
+
+@pytest.mark.parametrize('face, preferred, expected', [
+    (0, .42, .42), (1, .42, .42), (2, .52, .52), (3, .52, .52), (2, .52, .47),
+])
+def test_field_route_moves_one_registered_depth_plus_margin_when_possible(face, preferred, expected):
+    cfg = load()['interaction']
+    planner = RegisteredFacePlanner(np.ones((80, 80), bool), [[-4, 4], [-4, 4]], resolution=.1)
+    planner.direct_push = cfg['direct_push']
+    # A rotated fit with an inflated footprint still has the registered physical depth.
+    target = replace(box((0., 0.), yaw=.4, dims=(.37, .47, .45)), dimensions=(.63, .68, .45))
+    directions = planner.push_directions(planner.oriented_box(target))
+    direction = directions[face]
+    considered = []
+
+    def after_push(box, destination, normal, extent, profile):
+        stroke = np.linalg.norm(destination - box.xy)
+        considered.append(stroke)
+        if stroke <= expected + 1e-9:
+            return PushContinuation(1., 1.)
+
+    plan = planner.first_contact_plan(-1.8 * direction, [target], {target.id}, planner.free, field_profile(),
+                                      exploration=SimpleNamespace(goal_observed=True, after_push=after_push),
+                                      auto_push_speed=cfg['timed_push_speed_mps'],
+                                      rejected_faces={target.id: [d for i, d in enumerate(directions) if i != face]})
+    assert plan.push_distance == pytest.approx(expected)
+    assert considered == pytest.approx([preferred] if preferred == expected else [preferred, expected])
+    np.testing.assert_allclose(plan.destination_xy, np.asarray(target.xy) + direction * expected)
 
 
 # -- SDK writer --------------------------------------------------------------------
@@ -261,10 +292,32 @@ def test_turn_then_push_without_any_face_review():
     push = engine.skill.timed_push
     speed = engine.interaction['timed_push_speed_mps']
     np.testing.assert_allclose(velocity, [speed, 0., 0.])
-    assert push.distance == pytest.approx(max(.80, SETTINGS['min_push_seconds'] * speed))
+    assert push.distance == pytest.approx(plan.push_distance)
     assert push.approach_timeout == pytest.approx(push.gap / SETTINGS['approach_budget_mps'])
     events = [event['event'] for event in engine.events]
     assert 'direct_push_start' in events and 'push_face_rejected' not in events
+
+
+@pytest.mark.parametrize('distance', [.42, .52])
+def test_field_stroke_ends_on_time_regardless_of_measured_travel(distance):
+    engine, plan = engine_at_face()
+    plan.push_distance = distance
+    engine.phase = 'direct_align'
+    engine._approach_box_face(None)
+    push = engine.skill.timed_push
+    engine.push_speed_sent(plan.box_id, interaction_id=engine.interaction_command['id'], worker_at=engine.now)
+    engine.now += push.approach_seconds
+    engine.position[:2] = push.origin + push.forward * (push.gap + .001)
+    engine._timed_push_step()
+    assert push.face_reached_at == engine.now
+    cutoff = push.face_reached_at + distance / push.speed
+    assert engine.interaction_command['forward_duration_s'] == pytest.approx(cutoff - push.sdk_started_at)
+    engine.now = cutoff - .01
+    engine.position[:2] += push.forward * (distance + .10)
+    np.testing.assert_allclose(engine._timed_push_step(), [push.speed, 0., 0.])
+    engine.now = cutoff + .01
+    np.testing.assert_allclose(engine._timed_push_step(), 0.)
+    assert engine.phase == 'push_settle'
 
 
 def test_off_centre_nose_takes_one_fixed_speed_sidestep_then_pushes():

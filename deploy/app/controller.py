@@ -499,7 +499,7 @@ class NavigationController:
                               f"请求以 {event['approach_speed_mps']*100:.0f} 厘米/秒接近，"
                               f"最多接近 {event['approach_timeout_s']:.2f} 秒，"
                               f"走完间隙后以 {event['speed_mps']*100:.0f} 厘米/秒"
-                              f"直推 {event['stroke_seconds']:.2f} 秒。", flush=True)
+                              f"直推 {event['stroke_seconds']:.2f} 秒（计划 {event['target_push_m']*100:.0f} 厘米）。", flush=True)
                     if kind == 'timed_push_stroke_started':
                         print(f"里程计测得已走完箱前间隙，向前 {event['forward_travel_m']*100:.0f} 厘米，"
                               "开始定时直推。", flush=True)

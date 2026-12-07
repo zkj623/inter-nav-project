@@ -203,20 +203,19 @@ class RegisteredFacePlanner(SidePushPlanner):
     # Validated interaction.direct_push settings, or None for the legacy pipeline.
     direct_push = None
 
-    def stroke_requests(self, field_speed, profile):
-        """Box displacements to try for one face, and the free space kept beyond each.
-
-        Legacy timed pushes stretch every stroke to MIN_TIMED_STROKE_SECONDS at
-        the push speed (1.0 m at 0.5 m/s) and add the loaded braking distance
-        (~0.84 m), so a face needed ~1.9 m of free floor and most corridor
-        faces were rejected. Direct pushes plan only the box travel itself,
-        longest first, and ignore braking: the push is allowed to bump.
-        """
+    def stroke_requests(self, field_speed, profile, face_depth):
+        """Candidate displacements on this face and clearance beyond each endpoint."""
         direct = self.direct_push
         if direct is not None:
+            if direct.get('distance_mode') == 'box_depth':
+                extra = direct['extra_push_m']
+                strokes = [face_depth + extra, face_depth] if extra > 0. else [face_depth]
+                return strokes, profile.stop_margin_m
             longest, shortest = direct['push_distance_m'], direct['min_push_distance_m']
             strokes = [longest, *np.arange(longest - self.resolution / 2, shortest - 1e-6, -self.resolution / 2)]
             return list(dict.fromkeys(round(float(s), 4) for s in strokes)), profile.stop_margin_m
+        if field_speed is None:  # fixed short-end approach without automatic face selection
+            return [SHORT_END_PUSH_DISTANCE_M], profile.stop_margin_m
         braking = profile.stopping_distance(field_speed, pushing=True, command_speed=field_speed)
         requested = (SHORT_END_PUSH_DISTANCE_M, *timed_stroke_options(SHORT_END_PUSH_DISTANCE_M, self.resolution))
         return list(dict.fromkeys(timed_stroke_distance(distance, field_speed) for distance in requested)), braking
@@ -293,10 +292,9 @@ class RegisteredFacePlanner(SidePushPlanner):
                 return offset
         return None
 
-    def _exploration_stroke(self, routes, box, direction, extent, boxes, free, profile, field_speed):
+    def _exploration_stroke(self, routes, box, direction, extent, boxes, free, profile, field_speed, strokes, reserve):
         frontier_option = None
         center = np.asarray(box.xy)
-        strokes, reserve = self.stroke_requests(field_speed, profile)
         for stroke in strokes:
             if not box_stroke_clear(self, box, direction, boxes, free, profile, stroke + reserve):
                 continue
@@ -311,16 +309,24 @@ class RegisteredFacePlanner(SidePushPlanner):
                 frontier_option = option
         return frontier_option
 
+    def _goal_stroke(self, route_planners, goal, box, direction, extent, boxes, immovable, free, profile, strokes):
+        for distance in strokes:
+            if not box_stroke_clear(self, box, direction, boxes, free, profile, distance):
+                continue
+            destination = np.asarray(box.xy) + direction * distance
+            stopped_xy = destination - direction * (extent + profile.nose_offset_m)
+            for planner in route_planners:
+                cost = planner.remaining_push_cost(goal, boxes, box, destination, direction, extent, immovable,
+                                                   stopped_xy=stopped_xy)
+                if math.isfinite(cost):
+                    return distance, destination, cost
+        return None
+
     def first_contact_plan(self, start, boxes, eligible, free, profile, *, upper_end_goal=None,
                            auto_push_speed=None, goal=None, guidance_boxes=None, rejected_faces=None, prediction=None,
                            exploration=None):
         """Choose a reachable face and check the route that its stroke would open."""
         timed = upper_end_goal is not None or auto_push_speed is not None
-        default_distance = SHORT_END_PUSH_DISTANCE_M if timed else TRIAL_DISTANCE_M
-        if timed and self.direct_push is not None:
-            default_distance = self.direct_push['push_distance_m']
-        elif auto_push_speed is not None:
-            default_distance = timed_stroke_distance(default_distance, auto_push_speed)
         if auto_push_speed is not None and exploration is None:
             if goal is None:
                 raise ValueError('Automatic face selection requires a navigation goal')
@@ -355,7 +361,11 @@ class RegisteredFacePlanner(SidePushPlanner):
                 if i in excluded:
                     continue
                 axis = i // 2
-                distance = default_distance
+                if timed:
+                    strokes, reserve = self.stroke_requests(auto_push_speed, profile, tracked.local_dimensions[axis])
+                else:
+                    strokes, reserve = [TRIAL_DISTANCE_M], 0.
+                distance = strokes[0]
                 destination = center + direction*distance
                 extent = box.dimensions[axis] / 2
                 remaining_cost = None
@@ -372,24 +382,20 @@ class RegisteredFacePlanner(SidePushPlanner):
                     if reach < 1e-9 or abs(float(direction @ route)) >= math.sqrt(.5)*reach:
                         continue
                 elif exploration is not None:
-                    option = self._exploration_stroke(exploration, box, direction, extent, boxes, free, profile, auto_push_speed)
+                    option = self._exploration_stroke(exploration, box, direction, extent, boxes, free, profile,
+                                                      auto_push_speed, strokes, reserve)
                     if option is None:
                         continue
                     distance, speed, destination, continuation = option
                     remaining_cost = continuation.route_m
                 elif auto_push_speed is not None:
-                    if not box_stroke_clear(self, box, direction, boxes, free, profile, distance):
+                    if self.direct_push is None or self.direct_push.get('distance_mode') != 'box_depth':
+                        strokes = strokes[:1]
+                    option = self._goal_stroke(route_planners, goal, box, direction, extent, boxes, immovable,
+                                               free, profile, strokes)
+                    if option is None:
                         continue
-                    # A bend can shift the usable passage away from its original centerline.
-                    # Check the route from the actual push side with the carton at its destination.
-                    stopped_xy = destination - direction*(extent + profile.nose_offset_m)
-                    for route_planner in route_planners:
-                        remaining_cost = route_planner.remaining_push_cost(
-                            goal, boxes, box, destination, direction, extent, immovable, stopped_xy=stopped_xy)
-                        if math.isfinite(remaining_cost):
-                            break
-                    if not math.isfinite(remaining_cost):
-                        continue
+                    distance, destination, remaining_cost = option
                 elif trial_push_speed(self, box, direction, boxes, free, profile) is None:
                     continue
                 approach = center - direction*(extent + profile.nose_offset_m + PushAsideConfig.front_gap)

@@ -388,6 +388,9 @@ class NavigationEngine:
                 travel = timed_stroke_distance(SHORT_END_PUSH_DISTANCE_M, speed)
                 if self.direct_push is not None:
                     travel, braking = self.direct_push['push_distance_m'], self.contact_profile.stop_margin_m
+                    if self.direct_push.get('distance_mode') == 'box_depth':
+                        travel = max(max(row['dimensions_m'][:2]) for row in self.interaction['boxes']
+                                     if row['push_allowed']) + self.direct_push['extra_push_m']
                 exterior = travel + braking + math.sqrt(2)*padding
             self.mapping_config = self.world_boundary.grid_config(self.mapping_config, exterior_margin_m=exterior)
         blank = OccupancyGridMap(self.mapping_config)
@@ -1971,7 +1974,9 @@ class NavigationEngine:
         speed = min(self.interaction.get('timed_push_speed_mps') or skill.config.push_max_speed,
                     self.config['max_forward_speed'])
         if direct is not None:
-            distance = max(skill.plan.push_distance, direct['min_push_seconds'] * speed)
+            distance = skill.plan.push_distance
+            if direct.get('distance_mode') != 'box_depth':
+                distance = max(distance, direct['min_push_seconds'] * speed)
             budget = direct['approach_budget_mps']
         else:
             distance, budget = timed_stroke_distance(skill.plan.push_distance, speed), TIMED_PUSH_APPROACH_BUDGET_MPS

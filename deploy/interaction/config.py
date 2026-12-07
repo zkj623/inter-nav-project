@@ -19,6 +19,8 @@ DEFAULTS = dict(source='registered_box_lidar', tracking_enabled=False, geometry_
 # no landing re-checks, no map/boundary braking while pushing.
 DIRECT_PUSH_DEFAULTS = dict(
     enabled=False,
+    distance_mode='fixed',        # older profiles set a fixed displacement in metres
+    extra_push_m=0.,              # added to the registered depth in box_depth mode
     push_distance_m=.80,          # planned box travel; the sweep check uses this, without a braking reserve
     min_push_distance_m=.30,      # shortest stroke the face planner may fall back to
     min_push_seconds=2.,          # the forward command lasts at least this long after the face is reached
@@ -50,7 +52,9 @@ def direct_push_settings(payload, first_push_face):
         return None
     if first_push_face not in ('auto', 'upper_short_end'):
         raise ValueError('interaction.direct_push requires first_push_face auto or upper_short_end')
-    bounds = dict(push_distance_m=(.15, 2.), min_push_distance_m=(.05, 2.), min_push_seconds=(0., 10.),
+    if settings['distance_mode'] not in ('fixed', 'box_depth'):
+        raise ValueError('interaction.direct_push.distance_mode must be fixed or box_depth')
+    bounds = dict(extra_push_m=(0., 2.), push_distance_m=(.15, 2.), min_push_distance_m=(.05, 2.), min_push_seconds=(0., 10.),
                   approach_budget_mps=(.02, 1.), yaw_tolerance_deg=(1., 25.), settled_yaw_tolerance_deg=(1., 30.),
                   min_yaw_rps=(.1, .9), turn_timeout_s=(2., 60.), lateral_speed_mps=(.1, .55),
                   landing_margin_m=(0., .15), max_lateral_corrections=(0, 5), stage_arrival_m=(.05, .40),

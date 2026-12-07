@@ -22,9 +22,8 @@ timed_push_speed_mps: 0.60
 # Set enabled: false to return to the legacy verified pipeline.
 direct_push:
   enabled: true
-  push_distance_m: 0.80
-  min_push_distance_m: 0.30
-  min_push_seconds: 2.0
+  distance_mode: box_depth  # one registered box length along the selected push direction
+  extra_push_m: 0.05        # leave another 5 cm for the passage
   approach_budget_mps: 0.10
   yaw_tolerance_deg: 8.0
   settled_yaw_tolerance_deg: 12.0
