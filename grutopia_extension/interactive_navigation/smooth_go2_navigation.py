@@ -89,6 +89,7 @@ class SmoothExplorationTracker(ExplorationPathTracker):
         self.limiter=limiter;self.max_forward=max_forward;self.max_lateral=max_lateral
         self.final_goal_slow_radius=float(final_goal_slow_radius)
         self.final_task_goal=None if final_task_goal is None else np.asarray(final_task_goal[:2],float)
+        self.allow_route_turn_handoff = self.final_task_goal is not None
         self._last_plan_time=-1e9;self._desired=np.zeros(3)
         self._blocked_ticks=0;self._last_safe=np.zeros(3)
         self._observation_started=None
@@ -235,19 +236,22 @@ class SmoothExplorationTracker(ExplorationPathTracker):
         sharp_turn=not state.get('recovering_buffer') and (abs(stage_error)>.85 or endpoint_turn) and distance>.10
         if endpoint_turn:state['endpoint_turn_braking']=True
         stage = self.limiter.staging
-        if (self.final_task_goal is not None and len(self._planned_path) == 1
+        if (self.allow_route_turn_handoff
                 and getattr(stage, 'direct_pivot', False) and stage.escape_plan is None and stage.pivot_heading is None
                 and stage.phase in ('staging_turn', 'staging_turn_brake') and not sharp_turn
-                and not state.get('needs_replan') and not state.get('recovering_buffer')
-                and np.linalg.norm(self._planned_path[-1] - self.final_task_goal) < .01
-                and abs(error) <= .55 and self._tracking_segment_clear(position, self.final_task_goal)):
-            # On a straight task route the regular tracker can finish this
-            # turn while walking. Check the blended motion before handing off.
+                and not state.get('needs_replan') and not state.get('recovering_buffer') and corner_heading is None
+                and abs(error) <= .55 and abs((stage.goal_heading-heading+math.pi)%(2*math.pi)-math.pi) <= .55
+                and self._tracking_segment_clear(position, self._planned_path[index])):
+            # Check the active leg and the actual turn into the lookahead.
+            # A later bend need not be visible from the current position.
             horizon = .60 + np.linalg.norm(desired[:2]) / (2 * self.limiter.linear_acceleration)
-            if body_motion_clear(planner, boxes, position, heading, desired[0], desired[2],
-                                 horizon=horizon, lateral=desired[1]):
+            slewed = self.limiter.preview(desired, now)
+            if all(body_motion_clear(planner, boxes, position, heading, cmd[0], cmd[2],
+                                     horizon=horizon, lateral=cmd[1]) for cmd in (desired, slewed)):
                 self.limiter.clear_guidance(position, now)
-                state['direct_route_turn_handoff'] = True
+                direct = (self.final_task_goal is not None and len(self._planned_path) == 1
+                          and np.linalg.norm(self._planned_path[0] - self.final_task_goal) < .01)
+                state['direct_route_turn_handoff' if direct else 'route_segment_turn_handoff'] = True
         if not self.staging_active and sharp_turn:
             # A world-directed shortcut can request reverse/strafe and large
             # yaw together when a frontier or corner moves behind the dog.

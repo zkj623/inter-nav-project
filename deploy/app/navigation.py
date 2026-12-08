@@ -1237,6 +1237,11 @@ class NavigationEngine:
             final_goal_slow_radius=.30 if short_goal else float(self.config.get('final_goal_slow_radius', .75)),
             final_task_goal=None if short_goal else self.goal[:2])
 
+    def _route_tracker(self, path):
+        tracker = self._tracker(path, short_goal=self.goal_kind != 'task')
+        tracker.allow_route_turn_handoff = self.goal_kind in ('task', 'frontier')
+        return tracker
+
     def _record_failed_frontier(self, endpoint, detail):
         failure = self.selector.consume_execution_failure(endpoint, self.layers.observed.sum(), detail)
         if failure is not None:
@@ -1290,7 +1295,7 @@ class NavigationEngine:
                     path = self.planner.path(self.position[:2], self.endpoint, boxes)
                 if path and [tuple(pt[:2]) for pt in path] != [tuple(pt[:2]) for pt in self.path]:
                     self.limiter.clear_guidance(self.position, self.now)
-                    alternate = self._tracker(path, short_goal=True)
+                    alternate = self._route_tracker(path)
                     detail = self._preview_tracker(alternate)
                     if detail.get('body_motion_safe') and not detail.get('needs_replan'):
                         self.tracker = alternate
@@ -2360,7 +2365,10 @@ class NavigationEngine:
     @staticmethod
     def _failed_measured_pivot(detail):
         return detail.get('measured_pose_pivot') and detail.get('staging_failure_reason') in (
-            'measured_pivot_blocked', 'measured_pivot_stalled', 'stage_deadline')
+            'measured_pivot_blocked', 'measured_pivot_stalled', 'measured_pivot_no_response', 'stage_deadline')
+
+    def _pivot_turn_reserve(self, detail):
+        return max(self.planner.resolution / 2, detail.get('pivot_drift_m', 0.))
 
     def _near_released_box(self):
         if not self.auto_face or not self._push_finished():
@@ -2376,21 +2384,42 @@ class NavigationEngine:
     def _check_pivot_progress(self, detail):
         stage = self.limiter.staging
         if not (self.auto_face and self._push_finished() and stage is not None
-                and detail.get('measured_pose_pivot') and not detail.get('needs_replan')):
+                and detail.get('measured_pose_pivot') and detail.get('staging_phase') == 'staging_turn'
+                and not detail.get('needs_replan')):
             self.pivot_progress = None
             return
-        if self.pivot_progress is not None:
-            previous_stage, heading, _ = self.pivot_progress
-            if stage is not previous_stage or abs(angle_error(self.heading, heading)) >= .08:
+        previous_stage, heading, since, blocks = self.pivot_progress or (None, self.heading, self.now, 0)
+        if stage is not previous_stage or abs(angle_error(self.heading, heading)) >= .08:
+            heading, since, blocks = self.heading, self.now, 0
+        blocked = not detail['body_motion_safe']
+        requested_yaw = abs(detail.get('applied_command', (0., 0., 0.))[2])
+        if not blocked and requested_yaw < min(.35, self.velocity_limits['max_wz'] / 2):
+            if blocks == 0:
                 self.pivot_progress = None
-        if detail.get('staging_phase') != 'staging_turn' or detail['body_motion_safe']:
             return
-        if self.pivot_progress is None:
-            self.pivot_progress = (stage, self.heading, self.now)
-        elif self.now - self.pivot_progress[2] >= 1.5 and self._near_released_box():
-            detail.update(needs_replan=True, staging_phase='staging_failed',
-                          staging_failure_reason='measured_pivot_stalled')
-            self.limiter.staging = self.pivot_progress = None
+        blocks += int(blocked)
+        self.pivot_progress = (stage, heading, since, blocks)
+        # Several rejected turn commands with virtually no measured yaw are
+        # enough to seek a better stance. A slowly moving turn gets more time.
+        stationary = (abs(angle_error(self.heading, heading)) < .025
+                      and max(abs(self.angular[2]), abs(self.limiter.measured[2])) < .10)
+        retry_after = .4 if blocked and stationary and blocks >= 3 else 1.5
+        if self.now - since < retry_after or not self._near_released_box():
+            return
+        reason = 'measured_pivot_stalled'
+        if not blocked:
+            # A nonzero yaw request can also leave the base stationary. Move
+            # the stance only if the full turn actually lacks clearance margin.
+            error = angle_error(detail['target_heading_rad'], self.heading)
+            if not stationary or abs(error) < .25:
+                return
+            if measured_pivot_clear(self.planner, self.layers.current_boxes, self.position[:2],
+                                    self.heading, self.heading + error, self._pivot_turn_reserve(detail)):
+                self.pivot_progress = None
+                return
+            reason = 'measured_pivot_no_response'
+        detail.update(needs_replan=True, staging_phase='staging_failed', staging_failure_reason=reason)
+        self.limiter.staging = self.pivot_progress = None
 
     def _post_push_turn_clearance(self, boxes):
         tracking = self.last_tracking or {}
@@ -2408,7 +2437,7 @@ class NavigationEngine:
         turn_end = self.heading + angle_error(goal_heading, self.heading)
         reserve = tracking.get('turn_reserve_m', 0.)
         if failed_pivot:
-            reserve = max(self.planner.resolution / 2, tracking.get('pivot_drift_m', 0.))
+            reserve = self._pivot_turn_reserve(tracking)
 
         def turn_fits(point):
             return measured_pivot_clear(self.planner, boxes, point, self.heading, turn_end, reserve)
@@ -2521,7 +2550,7 @@ class NavigationEngine:
                 self.endpoint = tuple(self.passage.target)
                 self.goal_kind = 'task' if self.passage.entry_reached else 'passage_entry'
                 self.layers.global_path = path
-                self.tracker = self._tracker(path, short_goal=self.goal_kind != 'task')
+                self.tracker = self._route_tracker(path)
                 self.phase = 'navigate'
                 return self._brake()
             # A changed map invalidates execution of the old certificate.
@@ -2677,7 +2706,7 @@ class NavigationEngine:
                 self.next_decision = self.now+self.layers.global_period
             return self._brake()
         self.goal_route_start = tuple(self.position[:2]) if self.goal_kind == 'task' else None
-        self.tracker = self._tracker(path, short_goal=self.goal_kind != 'task')
+        self.tracker = self._route_tracker(path)
         self.phase = 'navigate'
         self.last_replan = self.now
         self.next_reconsider = self.now+1.
@@ -2838,7 +2867,7 @@ class NavigationEngine:
             blocked_on_same_path = (detail.get('blocked_ticks', 0) > 0 and
                                     self.tracker._planned_path == tuple(tuple(p[:2]) for p in path))
             if path and not blocked_on_same_path:
-                self.tracker = self._tracker(path, short_goal=self.goal_kind != 'task')
+                self.tracker = self._route_tracker(path)
                 self.layers.local_replans += 1
             self.last_replan = self.now
         return self._output(action['move_by_speed'])

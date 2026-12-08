@@ -374,16 +374,22 @@ def test_field_turn_keeps_configured_yaw_rate_after_the_gait_starts(field, sign)
 
 
 @pytest.mark.parametrize('blocked', [False, True])
-def test_direct_goal_pivot_resumes_translation_only_with_a_clear_route(field, blocked):
+@pytest.mark.parametrize('route', ['direct', 'detour', 'frontier'])
+def test_goal_pivot_resumes_translation_only_with_a_clear_route_leg(field, blocked, route):
     engine, _, _ = field
     xy = np.array([1., -1.])
-    goal = (3., -1.)
+    waypoint = (3., -1.)
+    goal = waypoint if route == 'direct' else (3., .1)
     engine.set_goal(goal, 0.)
+    engine.goal_kind = 'frontier' if route == 'frontier' else 'task'
     engine.position = np.r_[xy, .35]
     p = engine.planner
     p.free[:] = True
-    p.planning_observed = p.free.copy()
-    tracker = engine._tracker([goal])
+    p.planning_observed = np.ones_like(p.free)
+    if route != 'direct':
+        p.free[p.cell((2., -.45))] = False
+    tracker = engine._route_tracker([goal] if route == 'direct' else [waypoint, goal])
+    handoff = 'direct_route_turn_handoff' if route == 'direct' else 'route_segment_turn_handoff'
     heading = math.pi/2
     for tick in range(50):
         p.control_time = 1. + .1*tick
@@ -391,7 +397,9 @@ def test_direct_goal_pivot_resumes_translation_only_with_a_clear_route(field, bl
             p.free[p.cell((2.35, -1.))] = False
         action, detail = tracker.action(xy, heading, p, [])
         cmd = np.array(action['move_by_speed'])
-        if detail.get('direct_route_turn_handoff'):
+        if route != 'direct':
+            assert not tracker._tracking_segment_clear(xy, goal)
+        if detail.get(handoff):
             assert not blocked and cmd[0] > 0. and cmd[2] < 0.
             assert not detail['needs_replan'] and detail['body_motion_safe']
             return

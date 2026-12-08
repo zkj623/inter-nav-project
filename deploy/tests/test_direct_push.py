@@ -445,7 +445,8 @@ def test_released_push_leaves_front_wall_buffer_and_turns_without_rear_returns()
 
 
 @pytest.mark.parametrize('side', [-1, 1])
-def test_post_push_turn_recovers_when_short_yaw_pulses_do_not_move_the_body(side):
+@pytest.mark.parametrize('interrupted', [True, False], ids=['interrupted-yaw', 'continuous-yaw-no-response'])
+def test_post_push_turn_recovers_when_yaw_commands_do_not_move_the_body(side, interrupted):
     engine = released_field_push(.32)
     survey_exit_floor(engine, front_wall=True)
     xy = np.array([.10, 0.])  # Already partly withdrawn from the front wall.
@@ -453,28 +454,62 @@ def test_post_push_turn_recovers_when_short_yaw_pulses_do_not_move_the_body(side
     heading, command = 0., np.zeros(3)
     assert measured_pivot_clear(engine.planner, [], xy, heading, side * math.pi/2)
     assert not measured_pivot_clear(engine.planner, [], xy, heading, side * math.pi/2, .05)
-    recovery_step = None
+    withdrew = turned = advanced = None
     for step in range(1, 130):
         velocity = command.copy()
         if xy[0] > .06 and abs(xy[1]) < .1:
-            # Alternate 1.6 cm of sway in each direction. Interrupted yaw
-            # requests at this tight station do not initiate a turning gait.
-            velocity[1] += (.16, 0., -.16, 0.)[step % 4]
-            if abs(velocity[2]) < .65:
+            if interrupted:
+                velocity[1] += (.16, 0., -.16, 0.)[step % 4]
+            if not interrupted or abs(velocity[2]) < .65:
                 velocity[2] = 0.
         c, s = math.cos(heading), math.sin(heading)
         xy += .1 * (np.array([[c, -s], [s, c]]) @ velocity[:2])
         heading += .1 * velocity[2]
+        if withdrew is None and .10 - xy[0] >= .05 - 1e-8:
+            withdrew = step
+        if turned is None and side * heading >= math.radians(5):
+            turned = step
+        if advanced is None and side * xy[1] >= .15:
+            advanced = step
         command = forward_scan_tick(engine, step, xy, velocity, heading=heading)
         if engine.result:
             break
-        if recovery_step is None and (engine.last_tracking or {}).get('reason') == 'post_push_turn_clearance':
-            recovery_step = step
-            assert command[0] < 0. and command[2] == 0.
-    assert recovery_step is not None and recovery_step < 35
-    assert any(event.get('turn_failure') == 'measured_pivot_stalled' for event in engine.events)
+    # Start the clock at the partially withdrawn pose, including pauses and
+    # replans until the body moves away and resumes progress along the route.
+    assert withdrew is not None and withdrew <= (22 if interrupted else 38)
+    assert turned is not None and advanced is not None and withdrew < turned < advanced <= 70
+    reason = 'measured_pivot_stalled' if interrupted else 'measured_pivot_no_response'
+    assert any(event.get('turn_failure') == reason for event in engine.events)
     assert side * heading > .8
     assert engine.result and engine.result['reason'] == 'goal_reached_and_stopped'
+
+
+def test_post_push_pivot_keeps_turning_when_measured_heading_advances():
+    engine = released_field_push(.32)
+    stage = engine.limiter.staging = object()
+    engine.angular[2] = .12
+    for tick in range(25):
+        engine.now += .1
+        engine.heading += .012
+        allowed = tick % 2 == 0
+        detail = dict(measured_pose_pivot=True, staging_phase='staging_turn', body_motion_safe=allowed,
+                      applied_command=[0., 0., .9 if allowed else 0.], target_heading_rad=math.pi/2)
+        engine._check_pivot_progress(detail)
+        assert engine.limiter.staging is stage and not detail.get('needs_replan')
+
+
+def test_delayed_yaw_on_clear_floor_does_not_trigger_post_push_withdrawal():
+    engine = released_field_push(.32)
+    survey_exit_floor(engine)
+    xy = engine.position[:2].copy()
+    engine.goal = (xy[0], xy[1] + 1.1, .3)
+    peak_yaw = 0.
+    for step in range(1, 41):
+        command = forward_scan_tick(engine, step, xy, np.zeros(3))
+        peak_yaw = max(peak_yaw, abs(command[2]))
+        assert not np.any(command[:2])
+    assert peak_yaw > .35
+    assert not any(event['event'] == 'post_push_buffer_recovery' for event in engine.events)
 
 
 @pytest.mark.parametrize('rear', ['unknown', 'occupied'])

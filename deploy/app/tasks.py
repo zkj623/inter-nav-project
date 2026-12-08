@@ -98,6 +98,8 @@ class Tasks:
         # Planning is not execution: never seed the slew limiter with an
         # unsent recovery/turn request generated during preparation.
         self.engine.limiter.accept(np.zeros(3), now)
+        # Start the yaw-response timer with the armed controller's first turn.
+        self.engine.pivot_progress = None
 
     def cancel(self):
         if self.perception is not None:
