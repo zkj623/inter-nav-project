@@ -297,6 +297,7 @@ def run_live(args, config):
             print('等待点云确认地面高度。请保持机器人静止，确认后会自动开始建图。', flush=True)
         while not quitting:
             cycle_started = time.monotonic()
+            was_active = tasks.state == 'active'
             now = time.monotonic()
             if args.demo and args.demo_seconds and now-started_at >= args.demo_seconds:
                 reason = 'demo_finished'
@@ -343,7 +344,7 @@ def run_live(args, config):
             publish_started = time.monotonic()
             session.update(snapshot, tasks, motion.state if motion else 'disabled', current_error,
                            decision_duration_s=controller.decision_duration_s, record_observation=False)
-            if tasks.state == 'active' or controller.planning_hold is not None:
+            if was_active or tasks.state == 'active' or controller.planning_hold is not None:
                 session.event('control_cycle', sequence=None if snapshot is None else snapshot.sequence,
                               cycle_started_at=cycle_started, sensor_read_duration_s=sensor_read_duration,
                               pre_decision_duration_s=now-cycle_started,

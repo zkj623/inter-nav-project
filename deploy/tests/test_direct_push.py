@@ -14,6 +14,7 @@ from deploy.interaction.execution import FIELD_SIDESTEP_SECONDS
 from deploy.interaction.exploration import PushContinuation
 from deploy.interaction.first_push import RegisteredFacePlanner, timed_stroke_distance
 from deploy.interaction.profile import ContactProfile
+from deploy.robot.pivot import measured_pivot_clear
 from deploy.robot.safety import CommandGuard
 from deploy.tests.test_interaction_execution import profile
 from deploy.tests.test_online_navigation import observation
@@ -373,113 +374,146 @@ def released_field_push(travel):
         engine._timed_push_step()
         if engine.execution.awaiting_stop:
             break
-    assert engine.execution.awaiting_stop and engine.post_push_retreat is None
+    assert engine.execution.awaiting_stop
     engine.interaction_stopped(engine.now)
     assert engine.phase == 'post_push_reobserve'
-    np.testing.assert_allclose(engine.post_push_retreat.origin, push.origin)
     return engine
 
 
-def survey_retreat_floor(engine, *, inflated, rear=None):
+def survey_exit_floor(engine, *, front_wall=False, rear=None):
     layers = engine.layers
     layers.observed[:] = True
     layers.evidence.log_odds[:] = -4.
-    if inflated:
-        # The side wall lies outside the feet but within global route clearance.
-        engine.planner.navigation_route_radius = .5
-        layers.evidence.log_odds[engine.planner.cell((0., .40))[0], :] = 4.
-    if rear:
-        cell = engine.planner.cell((engine.position[0] - .45, 0.))
+    if front_wall:
+        # A mapped wall across the nose leaves the surveyed floor behind free.
+        column = engine.planner.cell((engine.position[0]+.45, 0.))[1]
+        layers.evidence.static_occupied[:, column] = True
+    if rear is not None:
+        column = engine.planner.cell((engine.position[0]-.45, 0.))[1]
         if rear == 'unknown':
-            layers.observed[cell] = False
+            layers.observed[:, :column+1] = False
         else:
-            layers.evidence.log_odds[cell] = 4.
+            layers.evidence.static_occupied[:, column] = True
     layers._latest_static = layers.evidence.occupied_mask()
     layers.refresh_global()
     layers._bind_local()
 
 
-def retreat_tick(engine, step, x, *, vx=0., stamp=None, see_rear=True):
+def forward_scan_tick(engine, step, xy, velocity, *, heading=0., stamp=None):
     now = engine.now + .1
-    points = [(1.5, -1., .01)]
-    if see_rear:
-        points.append((x-1.5, -.18, .25))
-    packet = observation(step, (x, 0., .3), (vx, 0., 0.), points=points)
-    packet['sensors']['lidar']['position'] = np.array([x, 0., .4])
+    point = xy + .25 * np.array([math.cos(heading), math.sin(heading)])
+    packet = observation(step, (*xy, .3), velocity, points=[(*point, .01)])
+    packet['orientation'] = np.array([math.cos(heading/2), 0., 0., math.sin(heading/2)])
+    packet['sensors']['lidar']['position'] = np.array([*xy, .4])
     packet['lidar_captured_at'] = now if stamp is None else stamp
     return engine.update(packet, now)
 
 
-def test_field_retreat_skips_clear_floor(monkeypatch):
+def test_released_push_on_clear_floor_resumes_with_first_post_stop_scan(monkeypatch):
     engine = released_field_push(.32)
-    survey_retreat_floor(engine, inflated=False)
+    survey_exit_floor(engine)
     monkeypatch.setattr(engine, '_decide', lambda recognition: np.zeros(3))
-    retreat_tick(engine, 1, .32)
-    assert engine.phase == 'decide' and engine.post_push_retreat is None
+    xy, stopped = engine.position[:2].copy(), np.zeros(3)
+    forward_scan_tick(engine, 1, xy, stopped, stamp=engine.layers.map_invalidated_at)
+    assert engine.phase == 'post_push_reobserve'
+    forward_scan_tick(engine, 2, xy, stopped)
+    assert engine.phase == 'decide'
 
 
-def test_field_retreat_handles_front_foot_overlap_outside_the_circular_route_buffer():
+def test_released_push_leaves_front_wall_buffer_and_turns_without_rear_returns():
     engine = released_field_push(.32)
-    survey_retreat_floor(engine, inflated=False)
-    engine.layers.evidence.log_odds[engine.planner.cell((.77, 0.))] = 4.
-    retreat_tick(engine, 1, .32)
-    assert not engine._tracker_route_start_blocked(engine.layers.current_boxes)
-    assert engine.phase == 'post_push_retreat'
-    assert retreat_tick(engine, 2, .32)[0] < 0.
-
-
-@pytest.mark.parametrize('rear', ['occupied', 'unknown', 'no_current_ray'])
-def test_field_retreat_stops_for_a_newly_blocked_rear(rear):
-    engine = released_field_push(.32)
-    survey_retreat_floor(engine, inflated=True)
-    retreat_tick(engine, 1, .32)
-    assert engine.phase == 'post_push_retreat'
-    assert retreat_tick(engine, 2, .32)[0] < 0.
-    survey_retreat_floor(engine, inflated=True, rear=None if rear == 'no_current_ray' else rear)
-    np.testing.assert_array_equal(retreat_tick(engine, 3, .32, see_rear=rear != 'no_current_ray'), np.zeros(3))
-    assert engine.phase == 'post_push_retreat_settle' and not engine.post_push_retreat.allow_step
-    assert engine.events[-1]['reason'] == ('rear_unobserved' if rear == 'no_current_ray' else 'rear_blocked')
-    engine.pause()
-    assert engine.post_push_retreat is None
-
-
-@pytest.mark.parametrize('cleared_after_first_step', [False, True])
-def test_field_retreat_stops_rescans_and_caps_the_final_step_at_the_actual_push_origin(cleared_after_first_step):
-    engine = released_field_push(.30)
-    survey_retreat_floor(engine, inflated=True)
-    command = np.zeros(3)
-    x = .30
-    planned = []
-    scans_after_stop = []
-    start_pose = engine.post_push_retreat.origin.copy()
-    for step in range(1, 180):
-        previous = engine.phase
-        x += .1 * command[0]
-        stopped_at = engine.post_push_retreat.scan_after
-        # The first scan delivered after settling was captured before it.
-        stamp = stopped_at if previous == 'post_push_reobserve' and stopped_at not in scans_after_stop else None
-        if stamp is not None:
-            scans_after_stop.append(stamp)
-            if len(scans_after_stop) == 2 and cleared_after_first_step:
-                survey_retreat_floor(engine, inflated=False)
-        command = retreat_tick(engine, step, x, vx=command[0], stamp=stamp)
-        if stamp is not None:
-            assert engine.phase == 'post_push_reobserve'
-            np.testing.assert_array_equal(command, np.zeros(3))
-        if previous == 'post_push_reobserve' and engine.phase == 'post_push_retreat':
-            planned.append((x, engine.post_push_retreat.target[0]))
-        if any(event['event'] == 'post_push_navigation_resumed' for event in engine.events):
+    survey_exit_floor(engine, front_wall=True)
+    xy = engine.position[:2].copy()
+    engine.goal = (xy[0]-.8, .8, .3)
+    velocity = np.zeros(3)
+    heading = 0.
+    turn_started = False
+    for step in range(1, 120):
+        velocity = forward_scan_tick(engine, step, xy, velocity, heading=heading)
+        if engine.result:
             break
-        assert command[0] <= 0. and command[1] == command[2] == 0. and x >= start_pose[0]
-    assert engine.phase not in ('post_push_retreat', 'post_push_retreat_settle', 'post_push_reobserve')
-    assert planned[0] == pytest.approx((.30, .10))
-    if cleared_after_first_step:
-        assert len(planned) == 1 and len(scans_after_stop) == 2
-        assert engine.post_push_retreat is None and .10 <= x <= .115
-        return
-    assert len(planned) == 2 and len(scans_after_stop) == 3
-    assert planned[1][1] == pytest.approx(0.)
-    assert 0 <= x <= .015
-    unsafe_exit = ({'move_by_speed': [-.35, 0., 0.]}, {'target': [-.2, 0.]})
-    alternative = engine._bounded_post_push_exit(unsafe_exit, engine.layers.current_boxes)
-    assert alternative is None or alternative[1]['target'][0] >= 0.
+        assert engine.phase in ('decide', 'navigate')
+        if not turn_started and abs(velocity[2]) > .05:
+            assert xy[0] < .32-.05
+            turn_started = True
+        c, s = math.cos(heading), math.sin(heading)
+        xy += .1 * (np.array([[c, -s], [s, c]]) @ velocity[:2])
+        heading += .1 * velocity[2]
+    assert any(event['event'] == 'post_push_buffer_recovery' for event in engine.events)
+    assert turn_started
+    assert engine.result and engine.result['reason'] == 'goal_reached_and_stopped'
+
+
+@pytest.mark.parametrize('side', [-1, 1])
+def test_post_push_turn_recovers_when_short_yaw_pulses_do_not_move_the_body(side):
+    engine = released_field_push(.32)
+    survey_exit_floor(engine, front_wall=True)
+    xy = np.array([.10, 0.])  # Already partly withdrawn from the front wall.
+    engine.goal = (.10, side * 1.1, .3)
+    heading, command = 0., np.zeros(3)
+    assert measured_pivot_clear(engine.planner, [], xy, heading, side * math.pi/2)
+    assert not measured_pivot_clear(engine.planner, [], xy, heading, side * math.pi/2, .05)
+    recovery_step = None
+    for step in range(1, 130):
+        velocity = command.copy()
+        if xy[0] > .06 and abs(xy[1]) < .1:
+            # Alternate 1.6 cm of sway in each direction. Interrupted yaw
+            # requests at this tight station do not initiate a turning gait.
+            velocity[1] += (.16, 0., -.16, 0.)[step % 4]
+            if abs(velocity[2]) < .65:
+                velocity[2] = 0.
+        c, s = math.cos(heading), math.sin(heading)
+        xy += .1 * (np.array([[c, -s], [s, c]]) @ velocity[:2])
+        heading += .1 * velocity[2]
+        command = forward_scan_tick(engine, step, xy, velocity, heading=heading)
+        if engine.result:
+            break
+        if recovery_step is None and (engine.last_tracking or {}).get('reason') == 'post_push_turn_clearance':
+            recovery_step = step
+            assert command[0] < 0. and command[2] == 0.
+    assert recovery_step is not None and recovery_step < 35
+    assert any(event.get('turn_failure') == 'measured_pivot_stalled' for event in engine.events)
+    assert side * heading > .8
+    assert engine.result and engine.result['reason'] == 'goal_reached_and_stopped'
+
+
+@pytest.mark.parametrize('rear', ['unknown', 'occupied'])
+def test_released_push_respects_mapped_rear_obstacle_or_unknown_floor(rear):
+    engine = released_field_push(.32)
+    survey_exit_floor(engine, front_wall=True, rear=rear)
+    xy, velocity = engine.position[:2].copy(), np.zeros(3)
+    for step in range(1, 12):
+        velocity = forward_scan_tick(engine, step, xy, velocity)
+        assert velocity[0] >= -1e-6
+        xy += .1 * velocity[:2]
+
+
+@pytest.mark.parametrize('rear_observed', [True, False])
+def test_post_push_pivot_failure_keeps_frontier_only_when_a_local_exit_fits(rear_observed):
+    engine = released_field_push(.32)
+    survey_exit_floor(engine, front_wall=True)
+    engine.now += .1
+    engine.position = np.array([.10, 0., .3])
+    engine.goal = (.10, 1.1, .3)
+    frontier = engine.endpoint = (.10, .9)
+    engine.goal_kind, engine.phase = 'frontier', 'navigate'
+    if not rear_observed:
+        col = engine.planner.cell((-.5, 0.))[1]
+        engine.layers.observed[:, :col+1] = False
+        engine.layers.refresh_global()
+        engine.layers._bind_local()
+    engine.last_tracking = dict(controller='measured_pose_pivot', measured_pose_pivot=True, needs_replan=True,
+                                target_heading_rad=math.pi/2, staging_phase='staging_failed',
+                                staging_failure_reason='measured_pivot_blocked')
+    assert engine._reject_failed_frontier(engine.last_tracking)
+    engine.prepare_tracking()
+    assert (engine.selector.key(frontier) in engine.selector.visited) == (not rear_observed)
+    if rear_observed:
+        target = engine.last_tracking['target']
+        assert target[0] < engine.position[0] and engine.last_tracking['reason'] == 'post_push_turn_clearance'
+        # Rechecking the next stride must not interrupt movement to search again.
+        engine.before_planning = lambda reason: pytest.fail(f'unexpected planning hold: {reason}')
+        engine.position[0] -= .01
+        engine.now += .1
+        engine._decide(None)
+        assert engine.last_tracking['target'] == target

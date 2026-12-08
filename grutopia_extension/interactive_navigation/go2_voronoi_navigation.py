@@ -247,7 +247,8 @@ def calibrated_buffer_translation(planner,boxes,position,heading,target,*,revers
     return np.array([*(speed*body),0.])
 
 
-def body_axis_recovery_target(planner,boxes,position,heading,*,excluded=(),maximum_distance=.4,away_direction=None,reverse_speed=.35):
+def body_axis_recovery_target(planner,boxes,position,heading,*,excluded=(),maximum_distance=.4,away_direction=None,
+                              reverse_speed=.35,target_ok=None):
     """Prefer body axes or a near-body-axis reverse push direction after stalling.
 
     Every candidate retains the original full-body recovery sweep, calibrated
@@ -276,6 +277,7 @@ def body_axis_recovery_target(planner,boxes,position,heading,*,excluded=(),maxim
             # keep its secondary command small rather than reselecting the
             # strongly coupled request that failed to initiate the gait.
             if name=='push_axis' and (command[0]>=0 or abs(command[1])>.25*abs(command[0])):continue
+            if target_ok is not None and not target_ok(target):continue
             return {'axis':name,'target':target,'command':command,'distance_m':distance,'reverse_speed_mps':float(reverse_speed)}
     return None
 

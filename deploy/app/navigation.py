@@ -32,7 +32,6 @@ from deploy.interaction.first_push import (RegisteredFacePlanner, TimedFacePush,
                                           face_intersection, face_landing_limit, face_turn_profile, timed_stroke_distance,
                                           trial_push_speed)
 from deploy.interaction.direct_push import DirectSidestep, DirectTurn, nose_landing
-from deploy.interaction.post_push import PostPushRetreat
 from grutopia_extension.interactive_navigation.interaction_catalog import InteractionPermission
 from deploy.robot.observation import navigation_lidar
 from deploy.robot.world_boundary import WorldBoundary
@@ -47,7 +46,8 @@ from grutopia_extension.interactive_navigation.side_push_navigation import SideP
 from grutopia_extension.interactive_navigation.go2_voronoi_navigation import (
     ExplorationVoronoiRoutes, ForwardExplorationPathTracker, decision_recovery_required, body_motion_clear,
     route_blocked, navigation_footprint_samples, body_rotation_clear, body_translation_recovery_clear,
-    body_axis_recovery_target)
+    body_axis_recovery_target, calibrated_buffer_translation)
+from grutopia_extension.interactive_navigation.go2_contact_control import observed_release_braking_clear
 from grutopia_extension.interactive_navigation.go2_exploration_tracking import decision_buffer_recovery
 from grutopia_extension.interactive_navigation.smooth_go2_navigation import (
     SmoothExplorationTracker, VelocitySlewLimiter, smooth_recovery_action)
@@ -467,8 +467,7 @@ class NavigationEngine:
     @property
     def mapped_route_control(self):
         """These phases track surveyed floor with odometry, including the approach to a box."""
-        return (self.layers.has_mapped_floor and self.post_push_retreat is None
-                and not self.execution.active and not self.execution.awaiting_stop
+        return (self.layers.has_mapped_floor and not self.execution.active and not self.execution.awaiting_stop
                 and self.phase in ('decide', 'navigate', 'observe_box_candidate', 'inspect_blocking_box', 'replan_frontier', 'cross_passage',
                                    'box_approach', 'box_turn', 'direct_align'))
 
@@ -676,10 +675,11 @@ class NavigationEngine:
         self.planner.active_passages = {}
         self.planner._global_buffer_exit = None
         self.last_tracking = None
+        self.pivot_progress = None
+        self.pending_turn_frontier = None
         self.recovery_tracker = None
         self.recovery_started = None
         self.recovery_pending_settle = False
-        self.post_push_retreat = None
         hz = float(self.config.get('tick_hz', 10.))
         stable = max(2, int(math.ceil(.4*hz)))
         minimum = max(stable, int(math.ceil(.8*hz)))
@@ -830,7 +830,7 @@ class NavigationEngine:
         self._sidestep_planner, self._sidestep_scan = None, None
         if self.phase == 'post_push_reobserve':
             scan_at = observation.get('lidar_captured_at')
-            if self.execution.awaiting_stop or scan_at is None or not scan_at > self._post_push_scan_cutoff():
+            if self.execution.awaiting_stop or scan_at is None or not scan_at > self.layers.map_invalidated_at:
                 return self.layers
         self.current_proposals = {box.id: box for box in boxes
                                   if self.world_boundary is None or self.world_boundary.contains_box(
@@ -901,7 +901,7 @@ class NavigationEngine:
         # 99 ms interval on a 10 Hz map must not split the fit from its rays.
         scan = lidar.get('physics_step') if lidar else None
         contact_scan = (scan is not None and scan != previous_scan and (
-            self.phase in ('post_push_reobserve', 'post_push_retreat', 'post_push_retreat_settle') or
+            self.phase == 'post_push_reobserve' or
             (self._at_field_face() and self.skill.plan.box_id in self.current_proposals)))
         updated = self.layers.update(self.now, self.observation, tuple(self.current_proposals.values()),
                                      force=self.layers.local_updates == 0, force_local=contact_scan)
@@ -1237,13 +1237,22 @@ class NavigationEngine:
             final_goal_slow_radius=.30 if short_goal else float(self.config.get('final_goal_slow_radius', .75)),
             final_task_goal=None if short_goal else self.goal[:2])
 
+    def _record_failed_frontier(self, endpoint, detail):
+        failure = self.selector.consume_execution_failure(endpoint, self.layers.observed.sum(), detail)
+        if failure is not None:
+            self.events.append({'event': 'frontier_execution_rejected', 'time_s': self.now, **failure})
+
     def _reject_failed_frontier(self, detail):
         if self.goal_kind not in ('frontier', 'box_view') or not detail.get('needs_replan'):
             return False
-        failure = self.selector.consume_execution_failure(self.endpoint, self.layers.observed.sum(), detail)
-        if failure is None:
+        if self.selector.execution_failure_reason(detail) is None:
             return False
-        self.events.append({'event': 'frontier_execution_rejected', 'time_s': self.now, **failure})
+        if self._failed_measured_pivot(detail) and self._near_released_box():
+            # A blocked turn at the robot does not rule out the destination.
+            # Let the decision try a local exit before excluding this frontier.
+            self.pending_turn_frontier = (self.endpoint, detail)
+        else:
+            self._record_failed_frontier(self.endpoint, detail)
         self.tracker = self._prepared_tracker = self.endpoint = None
         self.layers.global_path = self.layers.local_path = ()
         self.limiter.clear_guidance(self.position, self.now)
@@ -2093,9 +2102,6 @@ class NavigationEngine:
     def _release_timed_push(self, stopped_at):
         skill = self.skill
         self._invalidate_push_map(skill.timed_push, stopped_at, skill.review_timeout_s)
-        if self.direct_push is not None:
-            self.post_push_retreat = PostPushRetreat(skill.timed_push, stopped_at, self.contact_profile,
-                                                     self.config.get('command_ttl_s', .35))
         self.trial_report = dict(skill.report(), status='succeeded', reason='timed_push_released',
                                  actual_push_distance_m=None, first_push={
                                      'stopped_at': stopped_at, 'box_position': 'unknown', 'displacement_m': None})
@@ -2105,64 +2111,6 @@ class NavigationEngine:
         self.layers.global_path = self.layers.local_path = ()
         self.next_decision = stopped_at
         self._reset_subnavigation()
-
-    def _post_push_in_buffer(self):
-        boxes = self.layers.current_boxes
-        if (self._tracker_route_start_blocked(boxes)
-                or decision_recovery_required(self.planner, boxes, self.position[:2], self.heading)):
-            return True
-        with self.layers.global_planning() as boxes:
-            return self._tracker_route_start_blocked(boxes)
-
-    def _post_push_scan_cutoff(self):
-        if self.post_push_retreat is not None:
-            return self.post_push_retreat.scan_after
-        return self.layers.map_invalidated_at
-
-    def _post_push_rescan(self):
-        retreat = self.post_push_retreat
-        if self.map_observed_at is None or self.map_observed_at <= self._post_push_scan_cutoff():
-            return
-        self.layers.refresh_global(reason='post_push_scan')
-        if retreat is not None:
-            if not self._post_push_in_buffer():
-                self.post_push_retreat = None
-            elif retreat.allow_step and retreat.begin_step(self.position[:2], self.now):
-                self.phase = 'post_push_retreat'
-                self.layers.decision = dict(kind='recover', reason='post_push_retreat')
-                self.events.append(dict(event='post_push_retreat_planned', time_s=self.now,
-                                        origin_xy=retreat.origin.tolist(), target_xy=retreat.target.tolist(),
-                                        distance_m=float(np.linalg.norm(retreat.target - self.position[:2]))))
-                return
-        self.phase = 'decide'
-        self.events.append(dict(event='post_push_navigation_resumed', time_s=self.now,
-                                map_observed_at=self.map_observed_at, position=self.position[:2].tolist(),
-                                goal=self.goal[:2]))
-
-    def _post_push_retreat_step(self):
-        retreat = self.post_push_retreat
-        if self.phase == 'post_push_retreat':
-            reason = 'rear_scan_unavailable'
-            if (self.full_motion_feedback and self.map_observed_at is not None
-                    and self.map_observation_id == self.observation['sensors']['lidar'].get('physics_step')
-                    and self.map_observed_at == self.observation.get('lidar_captured_at')):
-                command, reason = retreat.command(self.position[:2], self.heading, self.planner,
-                                                  self.layers.current_boxes, self.limiter, self.now,
-                                                  self.layers.measured_hit, self.layers.measured_free)
-                if command is not None:
-                    return self._output(command)
-            retreat.allow_step = reason in ('at_target', 'rear_scan_unavailable')
-            self.phase = 'post_push_retreat_settle'
-            self.push_stop = MeasuredStopGate(self.contact_profile.settle_seconds)
-            self.layers.decision = dict(kind='recover', reason='post_push_retreat_settle')
-            self.events.append(dict(event='post_push_retreat_braking', time_s=self.now, reason=reason,
-                                    position_xy=self.position[:2].tolist()))
-        elif self.full_motion_feedback and self.push_stop.update(
-                self.position, self.linear, self.angular, self.tilt, self.now):
-            retreat.scan_after = self.now
-            self.phase = 'post_push_reobserve'
-            self.layers.decision = dict(kind='wait', reason='waiting_for_post_push_scan')
-        return self._output(np.zeros(3))
 
     def _advance_first_push(self, recognition):
         if self.phase == 'first_push_review':
@@ -2409,53 +2357,79 @@ class NavigationEngine:
                   'no_reachable_push_face' if self.trial_targets else 'waiting_for_exploration_scan')
         return self._apply_decision(BoxDecision('wait', reason), None, recognition)
 
+    @staticmethod
+    def _failed_measured_pivot(detail):
+        return detail.get('measured_pose_pivot') and detail.get('staging_failure_reason') in (
+            'measured_pivot_blocked', 'measured_pivot_stalled', 'stage_deadline')
+
+    def _near_released_box(self):
+        if not self.auto_face or not self._push_finished():
+            return False
+        xy = self.position[:2]
+        key = self.trial_report.get('object_id')
+        box = self.layers.detected_boxes.get(key)
+        if box is not None:
+            return np.linalg.norm(xy - box.xy) <= self.layers.local_radius
+        area = self.box_memory.push_searches(self.now).get(key)
+        return area is not None and area.contains(xy, self.layers.local_radius)
+
+    def _check_pivot_progress(self, detail):
+        stage = self.limiter.staging
+        if not (self.auto_face and self._push_finished() and stage is not None
+                and detail.get('measured_pose_pivot') and not detail.get('needs_replan')):
+            self.pivot_progress = None
+            return
+        if self.pivot_progress is not None:
+            previous_stage, heading, _ = self.pivot_progress
+            if stage is not previous_stage or abs(angle_error(self.heading, heading)) >= .08:
+                self.pivot_progress = None
+        if detail.get('staging_phase') != 'staging_turn' or detail['body_motion_safe']:
+            return
+        if self.pivot_progress is None:
+            self.pivot_progress = (stage, self.heading, self.now)
+        elif self.now - self.pivot_progress[2] >= 1.5 and self._near_released_box():
+            detail.update(needs_replan=True, staging_phase='staging_failed',
+                          staging_failure_reason='measured_pivot_stalled')
+            self.limiter.staging = self.pivot_progress = None
+
     def _post_push_turn_clearance(self, boxes):
-        # A short stroke can finish with the feet clear but the nose too
-        # close to the newly measured carton to start the next turn.
         tracking = self.last_tracking or {}
-        if not (self.auto_face and self._push_finished() and (
-                tracking.get('sharp_turn_space_unavailable') or tracking.get('reason') == 'post_push_turn_clearance')):
+        continuing = tracking.get('reason') == 'post_push_turn_clearance'
+        failed_pivot = self._failed_measured_pivot(tracking)
+        if not (tracking.get('sharp_turn_space_unavailable') or failed_pivot or continuing):
             return None
-        box = self.layers.detected_boxes.get(self.trial_report.get('object_id'))
+        if not self._near_released_box():
+            return None
+        # A clear standing footprint can still clip the wall or carton while
+        # turning. The occupied map is usable even before the carton is refitted.
         xy = self.position[:2]
-        if box is None or np.linalg.norm(xy - box.xy) > self.layers.local_radius:
+        goal_heading = tracking.get('target_heading_rad', tracking.get(
+            'blocked_corner_heading_rad', self.heading + tracking.get('heading_error_rad', 0.)))
+        turn_end = self.heading + angle_error(goal_heading, self.heading)
+        reserve = tracking.get('turn_reserve_m', 0.)
+        if failed_pivot:
+            reserve = max(self.planner.resolution / 2, tracking.get('pivot_drift_m', 0.))
+
+        def turn_fits(point):
+            return measured_pivot_clear(self.planner, boxes, point, self.heading, turn_end, reserve)
+
+        if turn_fits(xy):
             return None
-        if measured_pivot_clear(self.planner, [box], xy, self.heading, self.heading):
-            return None
-        retreat = body_axis_recovery_target(self.planner, boxes, xy, self.heading, away_direction=xy - box.xy)
-        if retreat is not None:
-            return {'move_by_speed': retreat['command']}, {
-                'target': retreat['target'].tolist(), 'reason': 'post_push_turn_clearance'}
-        return None
-
-    def _bounded_post_push_exit(self, recovery, boxes):
-        """Keep ordinary buffer recovery on the push side of the original station."""
-        retreat = self.post_push_retreat
-        action, detail = recovery
-        xy = self.position[:2]
-
-        def fits(command, target):
-            if target is not None:
-                delta = np.asarray(target)[:2] - xy
-                # A rejected rear segment must not restart as a longer generic exit.
-                if delta @ retreat.forward < -.7 * np.linalg.norm(delta):
-                    return False
-                if (xy + delta - retreat.origin) @ retreat.forward < -1e-8:
-                    return False
-            return retreat.within_origin(xy, self.heading, command)
-
-        if fits(action['move_by_speed'], detail.get('target')):
-            return recovery
-        self.recovery_tracker = self.planner._global_buffer_exit = None
-        excluded = {'backward', 'push_axis'}
-        for _ in range(2):
-            side = body_axis_recovery_target(self.planner, boxes, xy, self.heading, excluded=excluded)
-            if side is None:
-                break
-            if fits(side['command'], side['target']):
-                return {'move_by_speed': side['command']}, {'target': side['target'].tolist()}
-            excluded.add(side['axis'])
-        return None
+        target = tracking['target'] if continuing else None
+        command = None
+        if target is not None and turn_fits(target) and observed_release_braking_clear(self.planner, boxes, target, self.heading):
+            command = calibrated_buffer_translation(self.planner, boxes, xy, self.heading, target)
+        if command is None:
+            self._planning_boundary('post_push_turn_clearance')
+            box = self.layers.detected_boxes.get(self.trial_report.get('object_id'))
+            away = None if box is None else xy - box.xy
+            retreat = body_axis_recovery_target(self.planner, boxes, xy, self.heading, away_direction=away, target_ok=turn_fits)
+            if retreat is None:
+                return None
+            target, command = retreat['target'].tolist(), retreat['command']
+        cause = tracking.get('staging_failure_reason') or tracking.get('turn_failure') or 'sharp_turn_space_unavailable'
+        return {'move_by_speed': command}, dict(target=target, reason='post_push_turn_clearance',
+                                               target_heading_rad=turn_end, turn_reserve_m=reserve, turn_failure=cause)
 
     def _decide(self, recognition):
         if self.now < self.next_decision:
@@ -2505,23 +2479,24 @@ class NavigationEngine:
                 recovery = self._tracker_view_buffer_exit(current, local_free)
         if recovery is None:
             recovery = self._post_push_turn_clearance(current)
-        if self.post_push_retreat is not None and recovery is not None:
-            recovery = self._bounded_post_push_exit(recovery, current)
+        if self.pending_turn_frontier is not None:
+            if recovery is None:
+                self._record_failed_frontier(*self.pending_turn_frontier)
+            self.pending_turn_frontier = None
         if recovery is not None:
             if self.recovery_started is None:
                 self.recovery_started = self.now
                 if self.timed_face_push and self._push_finished():
                     self.events.append(dict(event='post_push_buffer_recovery', time_s=self.now,
-                                            position=self.position[:2].tolist(), target=recovery[1].get('target')))
+                                            position=self.position[:2].tolist(), target=recovery[1].get('target'),
+                                            controller=recovery[1].get('controller') or recovery[1].get('reason'),
+                                            turn_failure=recovery[1].get('turn_failure')))
             if self.now-self.recovery_started > float(self.config.get('recovery_timeout_s', 20.)):
                 return self._finish(False, 'decision_buffer_recovery_timeout')
             action, self.last_tracking = recovery
             self.recovery_pending_settle = True
             action = smooth_recovery_action(action, self.position[:2], self.heading, self.planner,
                                             current, self.limiter, self.now)
-            if self.post_push_retreat is not None and not self.post_push_retreat.within_origin(
-                    self.position[:2], self.heading, action['move_by_speed']):
-                return self._output(np.zeros(3))
             self.layers.decision = {'kind': 'recover', 'reason': 'observed_body_buffer_recovery'}
             return self._output(action['move_by_speed'])
         self.recovery_started = None
@@ -2531,10 +2506,6 @@ class NavigationEngine:
                 return self._output(np.zeros(3))
             self.recovery_pending_settle = False
             self.limiter.clear_guidance(self.position, self.now)
-        if self.post_push_retreat is not None:
-            if self._post_push_in_buffer():
-                return self._apply_decision(BoxDecision('wait', 'waiting_for_post_push_exit'), None, recognition)
-            self.post_push_retreat = None
         if after_push and narrow_candidate and self._try_narrow_passage():
             return self._brake()
         if self.passage is not None:
@@ -2769,9 +2740,13 @@ class NavigationEngine:
                 self.events.append(dict(event='field_scan_resumed', time_s=self.now, position_xy=self.position[:2].tolist()))
                 self.waiting_for_field_scan = False
         if self.phase == 'post_push_reobserve':
-            self._post_push_rescan()
-            if self.phase != 'decide':
+            if self.map_observed_at is None or self.map_observed_at <= self.layers.map_invalidated_at:
                 return self._output(np.zeros(3))
+            self.layers.refresh_global(reason='post_push_scan')
+            self.phase = 'decide'
+            self.events.append(dict(event='post_push_navigation_resumed', time_s=self.now,
+                                    map_observed_at=self.map_observed_at, position=self.position[:2].tolist(),
+                                    goal=self.goal[:2]))
         if self.box_approach is not None or self.phase in ('first_push_review', 'first_push_wait_scan'):
             return self._advance_first_push(recognition)
         if self.phase == 'skill' and not self.first_push and self._permission(self.skill.plan.box_id, recognition) is None:
@@ -2782,8 +2757,7 @@ class NavigationEngine:
             self.phase = 'decide'
         attitude = self.attitude.update(
             self.position, self.orientation,
-            enabled=self.observation_hold is not None or self.phase in (
-                'inspect_blocking_box', 'post_push_retreat', 'post_push_retreat_settle') or
+            enabled=self.observation_hold is not None or self.phase == 'inspect_blocking_box' or
                     navigation_recovery_enabled(self.phase, None if self.skill is None else self.skill.state))
         if attitude['state'] == 'failed':
             return self._finish(False, 'attitude_recovery_timeout')
@@ -2798,8 +2772,6 @@ class NavigationEngine:
                 self.phase = 'decide'
         if self.phase == 'skill':
             return self._skill_step(recognition)
-        if self.phase in ('post_push_retreat', 'post_push_retreat_settle'):
-            return self._post_push_retreat_step()
         if self.phase == 'navigate' and self.goal_kind == 'narrow_entry' and np.linalg.norm(
                 self.position[:2]-self.narrow.entry) < .13:
             self.phase = 'cross_passage'
@@ -2847,6 +2819,7 @@ class NavigationEngine:
                 self.tracker = None
                 return self._brake()
         action, detail = self.tracker.action(self.position[:2], self.heading, self.planner, self.layers.current_boxes)
+        self._check_pivot_progress(detail)
         self.last_tracking = detail
         if self._reject_failed_frontier(detail):
             return self._brake()

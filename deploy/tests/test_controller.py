@@ -253,6 +253,17 @@ def test_decision_timing_does_not_extend_command_or_sensor_expiry(
         assert command['delivery'] == 'queued_not_execution_ack'
 
 
+def test_writer_timeout_during_decision_records_the_interrupted_cycle(control):
+    controller, snapshot, events = control
+    controller.operate('navigate', '1,0', snapshot, snapshot.captured_at)
+    controller.motion.pending.append(dict(state='stopping', detail='command_timeout'))
+    controller.step(snapshot, snapshot.captured_at)
+    assert controller.tasks.state == 'paused' and not controller.motion.commands
+    interrupted = next(event for event in events.items if event['event'] == 'decision_interrupted')
+    assert interrupted['reason'] == 'command_timeout'
+    assert 'navigation_s' in interrupted['decision_stages_s']
+
+
 def test_cancel_navigation_discards_pending_recognition_and_goal():
     resets = []
     perception = SimpleNamespace(reset=lambda: resets.append(True))

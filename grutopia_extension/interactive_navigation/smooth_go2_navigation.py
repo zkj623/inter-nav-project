@@ -312,7 +312,7 @@ class SmoothExplorationTracker(ExplorationPathTracker):
                 command[:] = 0.
             self.limiter.accept(command, now)
             return {'move_by_speed': command.tolist()}, {**state, 'body_motion_safe': bool(clear),
-                'controller': 'measured_pose_pivot', 'applied_command': command.tolist()}
+                'controller': 'measured_pose_pivot', 'pivot_drift_m': drift, 'applied_command': command.tolist()}
         if staging_command is not None:desired=staging_command
         native_goal=(self.final_task_goal is not None and self.limiter.policy_command is not None
             and np.linalg.norm(np.asarray(self._planned_path[-1])-self.final_task_goal)<1e-6
