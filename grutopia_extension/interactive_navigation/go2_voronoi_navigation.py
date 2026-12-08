@@ -7,10 +7,10 @@ from functools import lru_cache
 from types import SimpleNamespace
 from heapq import heappop,heappush
 import numpy as np
-from scipy.ndimage import distance_transform_edt,maximum_filter
+from scipy.ndimage import binary_dilation,distance_transform_edt,maximum_filter
 
 from grutopia_extension.interactive_navigation.mapping import (
-    AStarMapPlanner, OccupancyGridMap, PlanningError,
+    AStarMapPlanner, OccupancyGridMap, PlanningError, world_segment_clear,
 )
 from grutopia_extension.interactive_navigation.semantic_voronoi import (
     SemanticVoronoiGraph, VoronoiPathPlanner,
@@ -98,8 +98,8 @@ class ExplorationVoronoiRoutes:
     """The exploration skeleton planner over the current known collision layer.
 
     Contact/parking feasibility remains the SidePushPlanner's responsibility.
-    Ordinary movement follows 30 cm skeleton waypoints. Only a short initial
-    attachment may skip a visible graph spur using the same blocked mask.
+    Exploration follows 30 cm skeleton waypoints. Task goals prefer a clear
+    straight line and compare checked detours when that line is blocked.
     """
     def __init__(self, planner, cache_size=8):
         self.planner=planner
@@ -107,11 +107,14 @@ class ExplorationVoronoiRoutes:
         self.voronoi_plans=0;self.grid_fallbacks=0;self.graph_builds=0
         self.last_plan={}
 
-    def plan(self,start,goal,boxes):
+    def plan(self,start,goal,boxes,*,task_goal=False):
         p=self.planner
         # Reuse the existing body clearance instead of adding another circular
         # inflation on top; that extra inflation disconnects real narrow paths.
         blocked=route_blocked(p,boxes)
+        if task_goal and world_segment_clear(start, goal, p.config, blocked):
+            self.last_plan = {'engine': 'direct_goal'}
+            return ((*goal[:2], 0.),)
         key=hashlib.blake2b(blocked.tobytes(),digest_size=16).digest()
         if key not in self._cache:
             # This mask already includes clearance: do not inflate it twice.
@@ -129,22 +132,24 @@ class ExplorationVoronoiRoutes:
             if len(self._cache)>self.cache_size:self._cache.popitem(last=False)
         self._cache.move_to_end(key)
         engine,_=self._cache[key]
+        first, last = (*start[:2], 0.), (*goal[:2], 0.)
+        occupancy = engine.graph.occupancy
+        bend_mask = binary_dilation(blocked) if task_goal else None
         try:
-            path=engine.plan((*start[:2],0.),(*goal[:2],0.))
+            path=engine.plan(first, last)
         except PlanningError as error:
             self.grid_fallbacks+=1
-            # Keep the exact same configured roadmap occupancy for fallback;
-            # using the older short-body mask could invent an unsafe shortcut.
-            occupancy=engine.graph.occupancy
-            try:
-                raw=AStarMapPlanner(occupancy,observed_only=True).plan((*start[:2],0.),(*goal[:2],0.))
-                cells=[occupancy.world_to_cell(start[:2])]+[occupancy.world_to_cell(point[:2]) for point in raw]
-                sampled=engine._sample_along_path(cells,occupancy.inflated_mask(),p.resolution)
-                path=tuple((*occupancy.cell_to_world(cell),0.) for cell in sampled[1:])
-            except PlanningError:path=()
             self.last_plan={'engine':'grid_astar_fallback','fallback_reason':str(error),
                 'same_roadmap_occupancy':True}
-            return path
+            try:
+                raw=AStarMapPlanner(occupancy,observed_only=True).plan(first, last)
+            except PlanningError:
+                return ()
+            if task_goal:
+                return self._straighten_goal_route(start, raw, bend_mask, blocked)
+            cells=[occupancy.world_to_cell(start[:2])]+[occupancy.world_to_cell(point[:2]) for point in raw]
+            sampled=engine._sample_along_path(cells,occupancy.inflated_mask(),p.resolution)
+            return tuple((*occupancy.cell_to_world(cell),0.) for cell in sampled[1:])
         self.voronoi_plans+=1
         path,skipped=trim_initial_attachment(start,path,
             lambda a,b:AStarMapPlanner.segment_clear(p.cell(a),p.cell(b),blocked))
@@ -153,7 +158,39 @@ class ExplorationVoronoiRoutes:
             'clearance_weight_m':engine.clearance_weight,
             'skeleton_cells':len(engine.graph.cached_snapshot().skeleton_cells),
             'shared_component_attachment':engine.shared_component_used}
+        if not task_goal:
+            return path
+        path = self._straighten_goal_route(start, path, bend_mask, blocked)
+        # The skeleton can lead around the long side of an obstacle. Accept
+        # a shorter grid alternative if its bends also have room to turn.
+        try:
+            raw = AStarMapPlanner(occupancy, observed_only=True).plan(first, last)
+        except PlanningError:
+            return path
+        grid_path = self._straighten_goal_route(start, raw, bend_mask, bend_mask if path else blocked)
+        if grid_path and p.length(start, grid_path) < p.length(start, path):
+            self.last_plan['engine'] = 'clearance_grid_goal'
+            return grid_path
         return path
+
+    def _straighten_goal_route(self, start, path, bend_mask, required_mask):
+        # Leave one more cell of turning room on new detour chords. At a tight
+        # bend keep the original segment if it passes the required clearance.
+        anchor = start
+        result = []
+        index = 0
+        while index < len(path):
+            for candidate in range(len(path) - 1, index, -1):
+                if world_segment_clear(anchor, path[candidate], self.planner.config, bend_mask):
+                    index = candidate
+                    break
+            else:
+                if not world_segment_clear(anchor, path[index], self.planner.config, required_mask):
+                    return ()
+            anchor = path[index]
+            result.append(anchor)
+            index += 1
+        return tuple(result)
 
     def statistics(self):
         return {'voronoi_plans':self.voronoi_plans,'grid_fallbacks':self.grid_fallbacks,

@@ -39,7 +39,7 @@ from deploy.robot.world_boundary import WorldBoundary
 from deploy.robot.pivot import MeasuredPivotShift, measured_pivot_clear, measured_translation_clear
 from grutopia_extension.interactive_navigation.box_push_navigation import BoxDecision, BoxState
 
-from grutopia_extension.interactive_navigation.mapping import AStarMapPlanner, MappingConfig, OccupancyGridMap
+from grutopia_extension.interactive_navigation.mapping import MappingConfig, OccupancyGridMap, world_segment_clear
 from grutopia_extension.interactive_navigation.online_navigation_map import OnlineNavigationMap
 from grutopia_extension.interactive_navigation.online_lidar_evidence import height_above_ground, online_lidar_masks
 from grutopia_extension.interactive_navigation.online_navigation_decision import OnlineGoalSelector
@@ -661,6 +661,7 @@ class NavigationEngine:
         self.phase = 'idle'
         self.endpoint = None
         self.goal_kind = 'task'
+        self.goal_route_start = None
         self.task_start = None
         self.next_decision = 0.
         self.next_reconsider = 0.
@@ -1173,19 +1174,26 @@ class NavigationEngine:
         self._planning_boundary('global_route')
         with self.layers.global_planning() as boxes:
             start = self.position[:2]
-            # Near the final goal a skeleton attachment can lead out and back
-            # down the same hall. Check the short approach on the full route mask.
-            near_goal = (self.goal is not None and tuple(target[:2]) == tuple(self.goal[:2])
-                         and np.linalg.norm(start - target[:2]) <= self.config.get('final_goal_slow_radius', .8))
-            if near_goal and AStarMapPlanner.segment_clear(self.planner.cell(start), self.planner.cell(target),
-                                                          route_blocked(self.planner, boxes)):
-                path = ((*target[:2], 0.),)
-            else:
-                path = self.routes.plan(start, target, boxes)
+            task_goal = self.goal is not None and tuple(target[:2]) == tuple(self.goal[:2])
+            path = self.routes.plan(start, target, boxes, task_goal=task_goal)
         self.layers.global_path = path
         self.layers.local_path = ()
         self.layers.guidance_revision = self.layers.global_revision
         return path
+
+    def _local_navigation_path(self):
+        start = self.position[:2]
+        goal_origin = self.goal_route_start if self.goal_kind == 'task' else None
+        if goal_origin is not None and len(self.layers.global_path) > 1:
+            # New scans or progress past a corner can open a direct finish.
+            with self.layers.global_planning() as boxes:
+                visible = world_segment_clear(start, self.goal, self.planner.config, route_blocked(self.planner, boxes))
+            if visible and world_segment_clear(start, self.goal, self.planner.config,
+                                               route_blocked(self.planner, self.layers.current_boxes)):
+                self.layers.global_path = ((*self.goal[:2], 0.),)
+                self.goal_route_start = goal_origin = tuple(start)
+        return local_guidance_path(self.planner, start, self.layers.global_path, self.layers.current_boxes,
+                                   self.heading, self.layers.local_radius, route_start=goal_origin)
 
     def _tracker_route_start_blocked(self, boxes):
         """Whether the route tracker will reject a segment from this pose.
@@ -2741,6 +2749,7 @@ class NavigationEngine:
             else:
                 self.next_decision = self.now+self.layers.global_period
             return self._brake()
+        self.goal_route_start = tuple(self.position[:2]) if self.goal_kind == 'task' else None
         self.tracker = self._tracker(path, short_goal=self.goal_kind != 'task')
         self.phase = 'navigate'
         self.last_replan = self.now
@@ -2893,8 +2902,7 @@ class NavigationEngine:
             self.last_replan = self.now
             return self._brake()
         if self.now-self.last_replan >= self.layers.global_period and not self.tracker.staging_active:
-            path, details = local_guidance_path(self.planner, self.position[:2], self.layers.global_path,
-                                               self.layers.current_boxes, self.heading, self.layers.local_radius)
+            path, details = self._local_navigation_path()
             self.layers.local_path = details.get('local_prefix', ())
             # An identical local path must keep its measured blockage history.
             # Restarting it every second prevents the frontier rejection from firing.

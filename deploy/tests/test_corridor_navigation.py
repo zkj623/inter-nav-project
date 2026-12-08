@@ -155,16 +155,18 @@ def test_growth_keeps_evidence_at_measured_coordinates(xy):
     assert not layers.observed[p.cell((xy[0], 0.))]
 
 
+@pytest.mark.parametrize('goal', [(.84, .05), (3.24, .05)])
 @pytest.mark.parametrize('blocked', [False, True])
-def test_short_final_approach_respects_mapped_obstacles(blocked):
+def test_final_goal_uses_clear_line_at_any_distance(goal, blocked):
     from grutopia_extension.interactive_navigation.go2_voronoi_navigation import route_blocked
     from grutopia_extension.interactive_navigation.mapping import AStarMapPlanner
 
     cfg = load()
     engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
-    start, goal = (.05, .05), (.84, .05)
+    start = (.05, .05)
     sample = packet(1, start, [[1., .05, .02]])
     engine.observe(sample.observation, sample.captured_at)
+    engine._include_map_bounds(start, goal)
     layers, planner = engine.layers, engine.planner
     layers.observed[:] = True
     if blocked:
@@ -179,6 +181,53 @@ def test_short_final_approach_respects_mapped_obstacles(blocked):
         obstacles = route_blocked(planner, boxes)
         cells = [planner.cell(point) for point in (start, *path)]
         assert all(AStarMapPlanner.segment_clear(a, b, obstacles) for a, b in zip(cells, cells[1:]))
+
+
+def test_detour_shortens_and_switches_to_direct_when_unknown_strip_is_observed():
+    cfg = load()
+    engine = NavigationEngine(cfg['navigation'], cfg['interaction'])
+    start, goal = (.05, .05), (3.45, .05)
+    sample = packet(1, start, [[1., .05, .02]])
+    engine.observe(sample.observation, sample.captured_at)
+    engine._include_map_bounds((-1., -2.), (4., 2.))
+    layers, planner = engine.layers, engine.planner
+    layers.observed[:] = True
+    row, col = planner.cell((1.55, .05))
+    layers.observed[row-3:row+4, col] = False
+    layers.refresh_global(reason='surveyed_room')
+    layers._bind_local()
+    engine.set_goal(goal, sample.captured_at)
+    engine.update(sample.observation, sample.captured_at + .01)
+    assert engine.phase == 'navigate' and engine.goal_kind == 'task'
+    path = layers.global_path
+    assert len(path) > 1
+    with layers.global_planning() as boxes:
+        skeleton = engine.routes.plan(start, goal, boxes)
+        assert planner.length(start, path) < planner.length(start, skeleton)
+    engine._local_navigation_path()
+    assert layers.global_path == path
+
+    layers.observed[:] = True
+    layers.refresh_global(reason='new_observation')
+    layers._bind_local()
+    local_path, detail = engine._local_navigation_path()
+    assert layers.global_path == ((*goal, 0.),)
+    assert detail['engine'] == 'local_straight_connector'
+    assert all(abs(y - goal[1]) < 1.e-8 for _, y, _ in local_path)
+
+
+def test_direct_goal_checks_exact_world_segment_and_diagonal_corner():
+    from grutopia_extension.interactive_navigation.mapping import MappingConfig, world_segment_clear
+    config = MappingConfig(x_limits=(0, 4), y_limits=(0, 4), grid_resolution=.1)
+    blocked = np.zeros((40, 40), bool)
+    for start, goal, cell in [((.199, .199), (1.001, .299), (2, 2)),
+                              ((.15, .15), (.35, .35), (2, 1))]:
+        assert world_segment_clear(start, goal, config, blocked)
+        blocked[cell] = True
+        assert not world_segment_clear(start, goal, config, blocked)
+        assert not world_segment_clear(goal, start, config, blocked)
+        blocked[cell] = False
+    assert not world_segment_clear((-.01, 0.), (.15, .15), config, blocked)
 
 
 def test_corridor_walks_from_exploration_beyond_first_scan_to_original_goal():

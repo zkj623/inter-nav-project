@@ -1098,6 +1098,21 @@ def world_ray_cells(origin,endpoint,config: MappingConfig) -> List[GridCell]:
     raise RuntimeError('World-ray traversal did not reach its endpoint')
 
 
+def world_segment_clear(start, end, config, blocked):
+    """Check both the tracker chord and the cells crossed by the exact XY endpoints."""
+    for xy in (start, end):
+        if not (config.x_limits[0] <= xy[0] < config.x_limits[1]
+                and config.y_limits[0] <= xy[1] < config.y_limits[1]):
+            return False
+    cells = world_ray_cells(start, end, config)
+    if not AStarMapPlanner.segment_clear(cells[0], cells[-1], blocked):
+        return False
+    for (r0, c0), (r1, c1) in zip(cells, cells[1:]):
+        if blocked[r1, c1] or (r0 != r1 and c0 != c1 and (blocked[r0, c1] or blocked[r1, c0])):
+            return False
+    return True
+
+
 def _bresenham(start: GridCell, end: GridCell) -> List[GridCell]:
     row0, col0 = start
     row1, col1 = end
