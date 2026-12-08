@@ -80,6 +80,7 @@ def test_view_controls_reach_the_owner_and_stop_supersedes_other_intent(session)
 
     try:
         assert post('stop') == 403
+        assert post('q') == 403
         session.info['mode'] = 'live_motion_enabled'
         session.set_status('paused', 'navigate', 'stopped')
         assert post('navigate', revision=0, xy=[1, 2]) == 409  # No calibrated map.
@@ -105,6 +106,14 @@ def test_view_controls_reach_the_owner_and_stop_supersedes_other_intent(session)
         assert post('navigate', revision=2, xy=[0, 0]) == 409
         session.set_status('observe', 'observe', 'stopped')
         assert post('navigate', revision=session.operator_revision, xy=[0, 0]) == 409
+        assert post('q', session_id='previous-session') == 409
+        assert post('stop') == 202
+        assert post('q') == 202
+        assert post('stop') == 409  # A later stop cannot replace an accepted quit.
+        assert post('q') == 202
+        assert session.take_operator(('navigate', '1,1')) == ('q', None)
+        assert session.take_operator(None) is None
+        assert not session.display()['operator_enabled']
     finally:
         viewer.shutdown()
         viewer.server_close()

@@ -12,6 +12,77 @@ from deploy.visualization.server import make_server
 
 
 def test_goal_stays_clickable_during_map_refresh():
+    # Click once the first map is visible, then submit during a later image replacement.
+    script = """
+    const img = document.getElementById('mapImage'), go = document.getElementById('go');
+    const viewport = document.getElementById('mapViewport');
+    const report = msg => window.webkit.messageHandlers.audit.postMessage(msg);
+    let refreshes = 0, submitted = false;
+    img.addEventListener('load', () => {
+      const rect = viewport.getBoundingClientRect();
+      viewport.dispatchEvent(new MouseEvent('click', {
+        clientX: rect.left + rect.width/2, clientY: rect.top + rect.height/2
+      }));
+      if (go.disabled) report('Could not select a goal on the first displayed map');
+    }, {once: true});
+    new MutationObserver(() => {
+      if (!document.getElementById('goalX').value || !document.getElementById('goalY').value) return;
+      if (submitted) {
+        if (document.getElementById('opResult').textContent === '目标已提交' &&
+            document.getElementById('mapStale').style.display === 'block')
+          report(go.disabled ? 'ok' : 'Stale map accepted a goal');
+        return;
+      }
+      if (go.disabled) { report('Button disabled during map refresh'); return; }
+      if (!img.complete && ++refreshes === 3) { submitted = true; go.click(); }
+    }).observe(img, {attributes: true, attributeFilter: ['src']});
+    """
+    actions = exercise_view(script)
+    assert actions == [dict(action='navigate', session_id='browser-test', revision=7,
+                            xy=pytest.approx([0., 0.], abs=.05))]
+
+
+def test_typed_coordinates_and_quit_button():
+    actions = exercise_view("""
+    const el = id => document.getElementById(id);
+    const report = msg => window.webkit.messageHandlers.audit.postMessage(msg);
+    const edit = (id, value) => {
+      el(id).value = value;
+      el(id).dispatchEvent(new Event('input', {bubbles: true}));
+    };
+    let phase = 0;
+    el('mapImage').addEventListener('load', () => {
+      if (!phase) {
+        edit('goalX', '-1.2345');
+        if (!el('go').disabled) return report('Incomplete goal was enabled');
+        edit('goalY', '4');
+        if (!el('go').disabled || el('goalXY').textContent !== '目标超出当前地图')
+          return report('Out-of-bounds goal was enabled');
+        edit('goalY', '0');
+        if (el('go').disabled) return report('Valid typed goal was disabled');
+        el('goalX').dispatchEvent(new KeyboardEvent('keydown', {key:'q', bubbles:true}));
+        phase = 1;
+      } else if (phase === 1) {
+        if (el('goalX').value !== '-1.2345' || el('go').disabled)
+          return report('Map refresh changed the typed goal');
+        phase = 2;
+        el('go').click();
+      } else if (phase === 2 && el('mapStale').style.display === 'block') {
+        if (!el('go').disabled || el('quit').disabled)
+          return report('Invalid stale-map controls');
+        phase = 3;
+        el('quit').click();
+      } else if (phase === 3 && el('opResult').textContent.includes('终止本轮运行')) {
+        phase = 4;
+        report(el('quit').disabled && el('go').disabled ? 'ok' : 'Controls enabled after quit');
+      }
+    });
+    """)
+    assert actions == [dict(action='navigate', session_id='browser-test', revision=7, xy=[-1.2345, 0]),
+                       dict(action='q', session_id='browser-test')]
+
+
+def exercise_view(script):
     gi = pytest.importorskip('gi')
     try:
         gi.require_version('Gtk', '3.0')
@@ -39,31 +110,6 @@ def test_goal_stays_clickable_during_map_refresh():
         actions.append(action)
         return {'queued': action['action']}
 
-    # Click once the first map is visible, then submit during a later image replacement.
-    script = """
-    const img = document.getElementById('mapImage'), go = document.getElementById('go');
-    const viewport = document.getElementById('mapViewport');
-    const report = msg => window.webkit.messageHandlers.audit.postMessage(msg);
-    let refreshes = 0, submitted = false;
-    img.addEventListener('load', () => {
-      const rect = viewport.getBoundingClientRect();
-      viewport.dispatchEvent(new MouseEvent('click', {
-        clientX: rect.left + rect.width/2, clientY: rect.top + rect.height/2
-      }));
-      if (go.disabled) report('Could not select a goal on the first displayed map');
-    }, {once: true});
-    new MutationObserver(() => {
-      if (!document.getElementById('goalXY').textContent.startsWith('目标 (')) return;
-      if (submitted) {
-        if (document.getElementById('opResult').textContent === '目标已提交' &&
-            document.getElementById('mapStale').style.display === 'block')
-          report(go.disabled ? 'ok' : 'Stale map accepted a goal');
-        return;
-      }
-      if (go.disabled) { report('Button disabled during map refresh'); return; }
-      if (!img.complete && ++refreshes === 3) { submitted = true; go.click(); }
-    }).observe(img, {attributes: true, attributeFilter: ['src']});
-    """
     loop = GLib.MainLoop()
     reports = []
 
@@ -97,5 +143,4 @@ def test_goal_stays_clickable_during_map_refresh():
         worker.join()
         server.server_close()
     assert reports == ['ok']
-    assert actions == [dict(action='navigate', session_id='browser-test', revision=7,
-                            xy=pytest.approx([0., 0.], abs=.05))]
+    return actions

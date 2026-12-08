@@ -22,11 +22,11 @@ def parse_operator(data):
             raise OperatorError(400, '目标坐标无效')
         fields.add('xy')
         value = ','.join(str(v) for v in xy)
-    elif action in ('r', 'stop'):
+    elif action in ('r', 'stop', 'q'):
         value = None
     else:
         raise OperatorError(400, '未知操作')
-    if action != 'stop':
+    if action in ('navigate', 'r'):
         fields.add('revision')
         if type(data.get('revision')) is not int or data['revision'] < 0:
             raise OperatorError(400, '操作版本无效')

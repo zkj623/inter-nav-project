@@ -122,6 +122,7 @@ class Session:
         self.box_memory = BoxMapMemory()
         self.status = {'state': 'starting', 'motion': 'disabled', 'mode': 'observe'}
         self.pending_operator = None
+        self.exit_requested = False
         self.operator_revision = 0
         self.heartbeat = time.monotonic()
         self.summary = None
@@ -351,7 +352,11 @@ class Session:
                 raise OperatorError(409, '会话已切换或结束，请刷新')
             if self.info['mode'] != 'live_motion_enabled':
                 raise OperatorError(403, '当前会话仅供观察')
-            if key != 'stop':
+            if self.exit_requested:
+                if key == 'q':
+                    return {'queued': key}
+                raise OperatorError(409, '本轮运行正在终止')
+            if key in ('navigate', 'r'):
                 if data['revision'] != self.operator_revision:
                     raise OperatorError(409, '任务操作已更新，请核对当前状态')
                 if self.pending_operator is not None or now - self.heartbeat > 2.:
@@ -366,6 +371,8 @@ class Session:
                     if not all(lo <= v <= hi for v, (lo, hi) in zip(data['xy'], (
                             projection['x_limits'], projection['y_limits']))):
                         raise OperatorError(400, '目标超出当前地图')
+            if key == 'q':
+                self.exit_requested = True
             self.pending_operator = (key, value, now)
             self.operator_revision += 1
             return {'queued': key}
@@ -378,7 +385,7 @@ class Session:
                 self.operator_revision += 1
             if web is None or (keyboard_operation and keyboard_operation[0] == 'q'):
                 return keyboard_operation
-            if web[0] == 'stop':
+            if web[0] in ('stop', 'q'):
                 return web[:2]
             if keyboard_operation is not None:
                 return keyboard_operation
@@ -413,7 +420,7 @@ class Session:
                        cloud_topic=self.info['config']['robot']['lidar_topic'], box_window=window,
                        box_feed=window is not None, operator_revision=operator_revision,
                        operator_enabled=self.info['mode'] == 'live_motion_enabled'
-                       and not finished and not self.closing)
+                       and not finished and not self.closing and not self.exit_requested)
         return encode_display(payload, cloud_json) if encoded else payload
 
     def batch(self, after_frame, after_event, after_observation=0):

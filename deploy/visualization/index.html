@@ -29,21 +29,29 @@ button{border:1px solid #cbd4da;background:#fff;color:#405461;padding:4px 10px;b
 #demo,#viewMode,#errors{color:#955017}#viewMode:empty,#errors:empty,#demo:empty{display:none}#viewMode{font-size:12px;padding:6px 12px 0}
 #errors,#boxSummary,#interaction,#windowInteraction{white-space:pre-line;overflow-wrap:anywhere}.diagnostics{max-height:190px;overflow:auto;font-size:12px}
 #mapViewport.can-pick{cursor:crosshair}
-.actions{padding:9px 12px;border-top:1px solid #e6eaec;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.actions span{flex:1 1 170px;font-size:12px}
-button:disabled{opacity:.5;cursor:default}button:focus-visible,summary:focus-visible{outline:2px solid #307ba1;outline-offset:2px}
-#go:enabled{background:#235e72;border-color:#235e72;color:white}#stop{color:#973423;border-color:#d8b9b2}#opResult:empty{display:none}#opResult{font-size:12px;padding:0 12px 7px}
+.actions{padding:9px 12px;border-top:1px solid #e6eaec;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.actions label{white-space:nowrap}.actions input{width:6.5em;padding:4px 6px;border:1px solid #aab9c3;border-radius:4px;font:inherit}
+button:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid #307ba1;outline-offset:2px}
+#go:enabled{background:#235e72;border-color:#235e72;color:white}#stop,#quit{color:#973423;border-color:#d8b9b2}
+#goalXY:empty,#opResult:empty{display:none}#goalXY,#opResult{font-size:12px;padding:0 12px 7px}
 .battery-track{height:5px;border-radius:4px;background:#e6ecec}.battery-track i{display:block;height:100%;background:#237968;border-radius:4px;width:0}
 .height-key{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:7px}.height-ramp{height:7px;width:120px;background:linear-gradient(to right,#440154,#3b528b,#21918c,#5ec962,#fde725);border-radius:3px}
 @media(max-width:980px){.overview{grid-template-columns:repeat(2,minmax(0,1fr)) auto}.camera{grid-column:3;grid-row:1/3}.battery{grid-column:2}}
 @media(max-width:800px){body{padding:8px}.grid{grid-template-columns:1fr}.overview{grid-template-columns:repeat(2,minmax(0,1fr))}.camera{grid-column:1/-1;grid-row:auto}}
-@media(max-width:420px){.info{padding:9px}.overview{gap:8px}.grid{gap:10px}.actions{gap:5px}.actions span{flex-basis:100%}}
+@media(max-width:420px){.info{padding:9px}.overview{gap:8px}.grid{gap:10px}.actions{gap:5px}}
 </style>
 <main class="grid">
  <section class="panel"><div class="panelhead"><h2>全局路线与局部碰撞地图</h2><button id="mapSize" aria-pressed="false">放大地图</button></div>
  <div class="viewport" id="mapViewport"><img id="mapImage" alt="导航地图"><canvas id="boxMap" role="img" aria-label="地图箱位"></canvas><div id="mapEmpty" class="empty">等待建图</div><div id="mapStale" class="stale">地图已过期</div></div>
  <div class="legend" id="boxLegend" hidden><span><i class="box-key"></i>已记录的箱位</span></div>
  <div class="legend"><span><i class="dot" style="--color:#afa8a4"></i>未知</span><span><i class="dot" style="--color:#f2f2f2"></i>自由</span><span><i class="dot" style="--color:#5e5853"></i>全局障碍</span><span><i class="dot" style="--color:#df4137"></i>局部障碍</span><span><i class="dot" style="--color:#2060a5"></i>实验边界</span><span><i class="dot" style="--color:#1969eb"></i>当前路线</span><span><i class="dot" style="--color:#46785a"></i>轨迹</span></div>
- <div class="actions"><span id="goalXY">点击地图选择目标点</span><button id="go" disabled>前往目标</button><button id="resume" disabled>继续（R）</button><button id="stop" disabled title="等同终端空格，停止并取消当前任务">停止（空格）</button></div><div id="opResult" role="status"></div></section>
+ <form class="actions" id="goalForm" aria-label="实验坐标目标点">
+  <label>X（米）<input id="goalX" type="number" step="any" required disabled></label>
+  <label>Y（米）<input id="goalY" type="number" step="any" required disabled></label>
+  <button id="go" type="submit" disabled>前往目标</button><button id="resume" type="button" disabled>继续（R）</button>
+  <button id="stop" type="button" disabled title="等同终端空格，停止并取消当前任务">停止（空格）</button>
+  <button id="quit" type="button" disabled title="等同终端 Q，停车并退出本轮 run">终止运行（Q）</button>
+ </form><div id="goalXY" class="muted">等待实时地图</div><div id="opResult" role="status"></div></section>
  <section class="panel"><div class="panelhead"><h2>累计点云图 · 雷达跟随视角</h2></div>
  <div class="viewport"><canvas id="cloud" aria-label="累计点云"></canvas><div id="cloudEmpty" class="empty">等待点云</div><div id="cloudStale" class="stale">点云已过期</div></div>
  <div class="tools"><button id="reset" aria-pressed="true">背后跟随</button><button id="fit" aria-pressed="false">全图</button><button id="top">俯视</button><button id="heightBand" aria-pressed="true">高度切片</button></div>
@@ -62,11 +70,12 @@ button:disabled{opacity:.5;cursor:default}button:focus-visible,summary:focus-vis
 'use strict';
 const $=id=>document.getElementById(id), canvas=$('cloud'), ctx=canvas.getContext('2d');
 const boxMap=new BoxMapOverlay($('boxMap'),renderWindowStatus);
+const goalInputs=[$('goalX'),$('goalY')];
 let data=null, yaw=-.75, pitch=.7, scale=42, center=[0,0,0], pan=[0,0], drag=null, autoFit=false, offline=true;
 let follow=true, heightSlice=null;
 let pollTimer=null, polling=false, cameraPose=null, cameraZoom=1;
 const fallbackColors=['#440154','#3b528b','#21918c','#5ec962','#fde725'];
-let frameReceived=0, submitting=null;
+let frameReceived=0, submitting=null, quitRequested=false;
 let mapProjectionKey=null, displayedProjectionKey=null;
 const stateLabels={observe:'观察',navigate:'点导航',active:'执行中',paused:'已暂停',completed:'已完成',
   failed:'失败',manual:'手动',stopped:'已停止',stopping:'停车中',fault:'故障',disabled:'未启用',starting:'启动中'};
@@ -80,15 +89,26 @@ function canPickMap(){
  return liveMap() && displayedProjectionKey===mapProjectionKey;
 }
 function updateControls(){
- const live=!!data?.operator_enabled&&!data?.finished;
+ const live=!!data?.operator_enabled&&!data?.finished&&!quitRequested;
  const current=!offline && data.session_age+(performance.now()-frameReceived)/1000<=2;
- $('go').disabled=!live||!current||!liveMap()||!boxMap.target||!!submitting;
+ const xy=goalInputs.map(input=>input.valueAsNumber), projection=data?.map?.projection;
+ const complete=xy.every(Number.isFinite);
+ const inBounds=complete && projection && [projection.x_limits,projection.y_limits].every(([lo,hi],i)=>lo<=xy[i]&&xy[i]<=hi);
+ const target=inBounds?xy:null;
+ if(boxMap.target?.[0]!==target?.[0]||boxMap.target?.[1]!==target?.[1]){
+   boxMap.target=target;boxMap.draw();
+ }
+ for(const input of goalInputs)input.disabled=!live;
+ $('go').disabled=!live||!current||!liveMap()||!target||!!submitting;
  $('resume').disabled=!live||!current||data.status?.mode!=='navigate'||data.status?.state!=='paused'||!!submitting;
- $('stop').disabled=!live||submitting?.action==='stop';
+ $('stop').disabled=!live||submitting?.action==='stop'||submitting?.action==='q';
+ $('quit').disabled=!live||submitting?.action==='q';
  $('mapViewport').classList.toggle('can-pick',canPickMap());
- $('goalXY').textContent=boxMap.target?'目标 ('+boxMap.target.map(v=>v.toFixed(2)).join(', ')+') m':
-   data&&!live?'仅查看地图':canPickMap()?'点击地图选择目标点':'等待实时地图';
+ $('goalXY').textContent=data&&!live?'仅查看地图':!liveMap()?'等待实时地图':
+   !complete?'输入实验坐标 X、Y，或点击地图选点':!inBounds?'目标超出当前地图':'';
 }
+function clearGoal(){for(const input of goalInputs)input.value='';}
+for(const input of goalInputs)input.oninput=()=>{$('opResult').textContent='';updateControls();};
 function mapImageSettled(){
  const image=$('mapImage');
  if(image.complete)displayedProjectionKey=image.naturalWidth>0?mapProjectionKey:null;
@@ -100,11 +120,16 @@ $('mapViewport').onclick=e=>{
  const rect=$('boxMap').getBoundingClientRect();
  const target=mapGeometry(rect.width,rect.height,data.map.projection)?.world(e.clientX-rect.left,e.clientY-rect.top);
  if(!target)return;
- boxMap.target=target;boxMap.draw();$('opResult').textContent='';updateControls();
+ const limits=[data.map.projection.x_limits,data.map.projection.y_limits];
+ goalInputs.forEach((input,i)=>{
+   const [lo,hi]=limits[i];
+   input.value=Math.max(lo,Math.min(hi,Number(target[i].toFixed(3))));
+ });
+ $('opResult').textContent='';updateControls();
 };
 async function submitAction(action){
  const request={session_id:data.session_id,action};
- if(action!=='stop')request.revision=data.operator_revision;
+ if(action==='navigate'||action==='r')request.revision=data.operator_revision;
  if(action==='navigate')request.xy=[...boxMap.target];
  submitting=request;updateControls();
  try{
@@ -112,18 +137,20 @@ async function submitAction(action){
    const result=await response.json();
    if(!response.ok)throw Error(result.error||'操作未受理');
    if(submitting!==request||data?.session_id!==request.session_id)return;
-   if(action==='stop'){boxMap.target=null;boxMap.draw();}
-   $('opResult').textContent=({navigate:'目标已提交',r:'继续请求已提交',stop:'停止并取消任务的请求已提交'})[action];
+   if(action==='q')quitRequested=true;
+   if(action==='stop'||action==='q')clearGoal();
+   $('opResult').textContent=({navigate:'目标已提交',r:'继续请求已提交',stop:'停止并取消任务的请求已提交',q:'已请求停车并终止本轮运行'})[action];
  }catch(error){
    if(submitting===request)$('opResult').textContent=error.message||'请求未确认，请核对运动状态';
  }finally{if(submitting===request){submitting=null;updateControls();}}
 }
-$('go').onclick=()=>{updateControls();if(!$('go').disabled)submitAction('navigate');};
+$('goalForm').onsubmit=e=>{e.preventDefault();updateControls();if(!$('go').disabled)submitAction('navigate');};
 $('resume').onclick=()=>{updateControls();if(!$('resume').disabled)submitAction('r');};
 $('stop').onclick=()=>submitAction('stop');
+$('quit').onclick=()=>submitAction('q');
 document.addEventListener('keydown',e=>{
  if(e.altKey||e.ctrlKey||e.metaKey||e.target.isContentEditable||e.target.matches('input,textarea,select'))return;
- const button=e.code==='Space'?$('stop'):e.key.toLowerCase()==='r'?$('resume'):null;
+ const button=e.code==='Space'?$('stop'):({r:$('resume'),q:$('quit')})[e.key.toLowerCase()];
  if(button){e.preventDefault();if(!e.repeat&&!button.disabled)button.click();}
 });
 setInterval(()=>{if(data)updateControls();},250);
@@ -276,7 +303,10 @@ setInterval(pollBox,80);
 async function poll(){if(polling)return;polling=true;clearTimeout(pollTimer);$('reconnect').disabled=true;
  const started=performance.now(),abort=new AbortController(),timer=setTimeout(()=>abort.abort(),2500);let delay=null;
  try{const response=await fetch('/api/frame',{signal:abort.signal,cache:'no-store'});if(!response.ok)throw Error('HTTP '+response.status);const incoming=await response.json();
-  if(data?.session_id!==incoming.session_id){autoFit=false;follow=true;cameraPose=null;cameraZoom=1;pan=[0,0];submitting=null;$('opResult').textContent='';}
+  if(data?.session_id!==incoming.session_id){
+   autoFit=false;follow=true;cameraPose=null;cameraZoom=1;pan=[0,0];
+   submitting=null;quitRequested=false;clearGoal();$('opResult').textContent='';
+  }
   const area=incoming.map?.world_boundary, cloud=incoming.cloud;
   if(area && cloud?.accumulated && cloud.frame===incoming.map.frame){
    const [xmin,xmax]=area.x_limits, [ymin,ymax]=area.y_limits;
