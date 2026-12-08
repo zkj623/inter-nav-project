@@ -36,7 +36,7 @@ from deploy.interaction.post_push import PostPushRetreat
 from grutopia_extension.interactive_navigation.interaction_catalog import InteractionPermission
 from deploy.robot.observation import navigation_lidar
 from deploy.robot.world_boundary import WorldBoundary
-from deploy.robot.pivot import MeasuredPivotShift, measured_pivot_clear
+from deploy.robot.pivot import MeasuredPivotShift, measured_pivot_clear, measured_translation_clear
 from grutopia_extension.interactive_navigation.box_push_navigation import BoxDecision, BoxState
 
 from grutopia_extension.interactive_navigation.mapping import AStarMapPlanner, MappingConfig, OccupancyGridMap
@@ -1222,12 +1222,14 @@ class NavigationEngine:
             self.before_planning(reason)
 
     def _tracker(self, path, *, short_goal=False):
+        box_stage = short_goal and self.phase == 'box_approach' and self.direct_push is not None
         return SmoothExplorationTracker(
             self.position[:2], path, self.limiter,
             max_forward=float(self.config.get('max_forward_speed', .5)),
             max_lateral=float(self.config.get('max_lateral_speed', .18)),
             final_goal_slow_radius=.30 if short_goal else float(self.config.get('final_goal_slow_radius', .75)),
-            final_task_goal=None if short_goal else self.goal[:2])
+            final_task_goal=None if short_goal else self.goal[:2],
+            goal_stop_response_s=self.contact_profile.translation_stop_seconds if box_stage else None)
 
     def _reject_failed_frontier(self, detail):
         if self.goal_kind not in ('frontier', 'box_view') or not detail.get('needs_replan'):
@@ -1331,6 +1333,48 @@ class NavigationEngine:
         self.sub_reached = False
         self.sub_arrival.reset()
 
+    def _direct_stage_tolerance(self, target):
+        radius = self.direct_push['stage_arrival_m']
+        delta = target - self.position[:2]
+        distance = np.linalg.norm(delta)
+        if distance <= radius:
+            return radius
+        plan = self.box_approach
+        # In field traces the trunk moved back about 6 cm on braking. Allow up
+        # to one map cell of recoil only after a stop has already been requested.
+        recoil = min(radius, self.planner.resolution) if self.sub_arrival.braking else 0.
+        if abs(delta @ plan.direction) > 2 * radius + recoil:
+            return radius
+        box = self.layers.detected_boxes[plan.box_id]
+        if box.local_dimensions is None or box.orientation is None:
+            return radius
+        yaw = math.atan2(plan.direction[1], plan.direction[0])
+        gap, offset, half_width, across = nose_landing(box, plan.direction, self.position, yaw,
+                                                      self.contact_profile.nose_offset_m)
+        # Approaching from the side can leave more lateral than longitudinal
+        # error. Use the same body/face overlap band as direct alignment.
+        nearby = max(2 * radius, half_width + self.contact_profile.foot_half_width_m)
+        if distance > nearby + recoil or not 0. <= gap <= self.direct_push['max_standoff_m']:
+            return radius
+        boxes = self.layers.current_boxes
+        end_yaw = self.heading + angle_error(yaw, self.heading)
+        if not measured_pivot_clear(self.planner, boxes, self.position, self.heading, end_yaw):
+            return radius
+        # Check the same centering move that direct alignment would request,
+        # then the extra forward travel from this pose to the planned stand-off.
+        start = self.position[:2]
+        if abs(offset) > max(.02, half_width - self.direct_push['landing_margin_m']):
+            centered = start - offset * across
+            if (not self.direct_push['max_lateral_corrections']
+                    or not measured_translation_clear(self.planner, boxes, start, yaw, centered)):
+                return radius
+            start = centered
+        travel = max(0., float((target - start) @ plan.direction))
+        end = start + travel * np.asarray(plan.direction)
+        if measured_translation_clear(self.planner, boxes, start, yaw, end):
+            return nearby + recoil if self.sub_arrival.braking else 1.5 * radius
+        return radius
+
     def _subnavigation(self, target):
         target = np.asarray(target[:2], float)
         if self.subtarget is None or np.linalg.norm(target-self.subtarget) > .02:
@@ -1342,30 +1386,28 @@ class NavigationEngine:
                 if plan.approach_path and np.allclose(target, plan.approach_xy):
                     self.subtracker = self._tracker(plan.approach_path, short_goal=True)
                 tangent = np.array([-plan.direction[1], plan.direction[0]])
-                if self.direct_push is not None:
-                    # The turn and one lateral correction absorb the rest.
-                    self.sub_arrival.tolerance = self.direct_push['stage_arrival_m']
-                elif self.rejected_stages or abs((target - plan.initial_xy) @ tangent) > .05:
+                if self.direct_push is None and (self.rejected_stages or abs((target - plan.initial_xy) @ tangent) > .05):
                     # Walking 16 cm short of a side stage leaves another
                     # whole stride for the near-box sidestep to recover.
                     self.sub_arrival.tolerance = SIDE_STAGE_ARRIVAL_M
         if self.now-self.sub_started > float(self.config.get('subnavigation_timeout_s', 80.)):
             return self._output(np.zeros(3)), False, 'subnavigation_timeout'
+        direct_stage = self.phase == 'box_approach' and self.direct_push is not None and self.box_approach is not None
+        if direct_stage:
+            if self.sub_arrival.braking and np.any(self.limiter.command):
+                # A quiet body can still be leaning against an active gait request.
+                # Start the measured settle only once the brake has ramped to zero.
+                self.sub_arrival.stop.reset()
+                return self._brake(), False, None
+            self.sub_arrival.tolerance = self._direct_stage_tolerance(target)
         arrival = self.sub_arrival.update(target, self.position, self.linear, self.angular, self.tilt, self.now,
                                          heading=self.heading, command=self.limiter.command)
         reached = arrival['subgoal_reached']
         if arrival['replan']:
             self.subtracker = None
-            if (self.direct_push is not None and self.box_approach is not None
-                    and arrival['subgoal_error_m'] <= 2*self.direct_push['stage_arrival_m']):
-                # Stopped close to the stage: turn here instead of re-routing.
-                reached = True
-                self.events.append(dict(event='box_turn_from_nearby_stage', time_s=self.now,
-                                        box_id=self.box_approach.box_id, stage_error_m=arrival['subgoal_error_m'],
-                                        position_xy=self.position[:2].tolist(), target_xy=target.tolist()))
             # The stop gate measured a stationary robot just outside the
             # tight walking target. Check this pose before routing there again.
-            elif (self.timed_face_push and self.box_approach is not None
+            if (self.direct_push is None and self.timed_face_push and self.box_approach is not None
                     and self.sub_arrival.tolerance == SIDE_STAGE_ARRIVAL_M
                     and arrival['subgoal_error_m'] <= NEARBY_TURN_RADIUS_M
                     and not self._at_rejected_stage()
@@ -1373,11 +1415,12 @@ class NavigationEngine:
                     and self.planner.nearby_side_stage_clear(self.position, self.heading, self.box_approach,
                                                              self.layers.current_boxes, self.contact_profile)):
                 reached = True
-                self.events.append(dict(event='box_turn_from_nearby_stage', time_s=self.now,
-                                        box_id=self.box_approach.box_id, stage_error_m=arrival['subgoal_error_m'],
-                                        position_xy=self.position[:2].tolist(), target_xy=target.tolist()))
         if arrival['subgoal_braking'] or reached:
             if reached:
+                if arrival['replan'] or (direct_stage and arrival['subgoal_error_m'] >= self.direct_push['stage_arrival_m']):
+                    self.events.append(dict(event='box_turn_from_nearby_stage', time_s=self.now,
+                                            box_id=self.box_approach.box_id, stage_error_m=arrival['subgoal_error_m'],
+                                            position_xy=self.position[:2].tolist(), target_xy=target.tolist()))
                 self.limiter.clear_guidance(self.position, self.now)
             return self._brake(), reached, None
         if self.subtracker is None:
@@ -1399,11 +1442,12 @@ class NavigationEngine:
             direction = np.asarray(self.box_approach.direction)
             local_target = detail.get('target')
             if self.direct_push is not None:
-                if detail.get('execution_stalled') and distance <= 2*self.direct_push['stage_arrival_m']:
+                blocked = (detail.get('execution_stalled') or detail.get('needs_replan')
+                           or detail.get('emergency_collision_stop') or detail.get('measured_braking_space_blocked'))
+                if blocked and self.sub_arrival.tolerance > self.direct_push['stage_arrival_m']:
                     # The path tracker cannot creep the last few cm; stop and turn here.
                     self.sub_arrival.braking = True
                     self.sub_arrival.stop.reset()
-                    self.sub_arrival.tolerance = 2*self.direct_push['stage_arrival_m']
                     return self._brake(), False, None
             elif (local_target is not None and distance <= self.subtracker.final_goal_slow_radius
                     and np.linalg.norm(target - local_target) < .01):

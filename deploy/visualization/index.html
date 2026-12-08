@@ -67,13 +67,17 @@ let follow=true, heightSlice=null;
 let pollTimer=null, polling=false, cameraPose=null, cameraZoom=1;
 const fallbackColors=['#440154','#3b528b','#21918c','#5ec962','#fde725'];
 let frameReceived=0, submitting=null;
+let mapProjectionKey=null, displayedProjectionKey=null;
 const stateLabels={observe:'观察',navigate:'点导航',active:'执行中',paused:'已暂停',completed:'已完成',
   failed:'失败',manual:'手动',stopped:'已停止',stopping:'停车中',fault:'故障',disabled:'未启用',starting:'启动中'};
 const fixed=(value, digits, unit='')=>Number.isFinite(value)?value.toFixed(digits)+unit:'—';
 function liveMap(){
  const m=data?.map, age=(performance.now()-frameReceived)/1000;
  return !offline && m?.ready && m.frame==='experiment' && m.projection && !m.stale && m.age+age<=1
-   && $('mapImage').complete && $('mapImage').naturalWidth>0;
+   && displayedProjectionKey!==null;
+}
+function canPickMap(){
+ return liveMap() && displayedProjectionKey===mapProjectionKey;
 }
 function updateControls(){
  const live=!!data?.operator_enabled&&!data?.finished;
@@ -81,12 +85,18 @@ function updateControls(){
  $('go').disabled=!live||!current||!liveMap()||!boxMap.target||!!submitting;
  $('resume').disabled=!live||!current||data.status?.mode!=='navigate'||data.status?.state!=='paused'||!!submitting;
  $('stop').disabled=!live||submitting?.action==='stop';
- $('mapViewport').classList.toggle('can-pick',!!liveMap());
+ $('mapViewport').classList.toggle('can-pick',canPickMap());
  $('goalXY').textContent=boxMap.target?'目标 ('+boxMap.target.map(v=>v.toFixed(2)).join(', ')+') m':
-   data&&!live?'仅查看地图':liveMap()?'点击地图选择目标点':'等待实时地图';
+   data&&!live?'仅查看地图':canPickMap()?'点击地图选择目标点':'等待实时地图';
 }
+function mapImageSettled(){
+ const image=$('mapImage');
+ if(image.complete)displayedProjectionKey=image.naturalWidth>0?mapProjectionKey:null;
+ updateControls();
+}
+$('mapImage').onload=$('mapImage').onerror=mapImageSettled;
 $('mapViewport').onclick=e=>{
- if(!liveMap())return;
+ if(!canPickMap())return;
  const rect=$('boxMap').getBoundingClientRect();
  const target=mapGeometry(rect.width,rect.height,data.map.projection)?.world(e.clientX-rect.left,e.clientY-rect.top);
  if(!target)return;
@@ -340,8 +350,14 @@ async function poll(){if(polling)return;polling=true;clearTimeout(pollTimer);$('
    data.map?.decision?.reason==='inspect_blocking_box'?'去箱边补看推面':choices[data.map?.decision?.kind],
    skill?`${skill.object_id} · ${phases[skill.state]||skill.state}`:null].filter(Boolean).join(' · ');
   if(data.map?.ready){$('mapEmpty').style.display='none';$('mapImage').style.display='block';
-   const url='data:image/png;base64,'+data.map.png;if($('mapImage').getAttribute('src')!==url)$('mapImage').src=url;
-  }else{$('mapImage').style.display='none';$('mapEmpty').style.display='grid';$('mapEmpty').textContent=data.map?.reason||'等待建图';}
+   // Successive PNGs usually share a projection. Decoding the next one does
+   // not invalidate a point already selected in experiment coordinates.
+   mapProjectionKey=JSON.stringify([data.session_id,data.map.projection]);
+   const image=$('mapImage'), url='data:image/png;base64,'+data.map.png;
+   if(image.getAttribute('src')!==url)image.src=url;
+   else if(image.complete && image.naturalWidth>0)displayedProjectionKey=mapProjectionKey;
+  }else{mapProjectionKey=displayedProjectionKey=null;
+   $('mapImage').style.display='none';$('mapEmpty').style.display='grid';$('mapEmpty').textContent=data.map?.reason||'等待建图';}
   markStale('map',offline||!!data.map?.stale);
   if(data.rgb){$('rgbEmpty').style.display='none';$('rgb').style.display='block';const url='data:image/jpeg;base64,'+data.rgb.jpeg;if($('rgb').getAttribute('src')!==url)$('rgb').src=url;}
   if(!data.rgb){$('rgb').style.display='none';$('rgbEmpty').style.display='grid';}

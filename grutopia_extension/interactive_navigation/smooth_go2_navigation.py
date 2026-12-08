@@ -84,8 +84,10 @@ class VelocitySlewLimiter:
 
 
 class SmoothExplorationTracker(ExplorationPathTracker):
-    def __init__(self,start,path,limiter,*,max_forward=.50,max_lateral=.18,final_goal_slow_radius=.75,final_task_goal=None):
+    def __init__(self,start,path,limiter,*,max_forward=.50,max_lateral=.18,final_goal_slow_radius=.75,final_task_goal=None,
+                 goal_stop_response_s=None):
         super().__init__(start,path,lookahead=.55,max_forward_speed=max_forward,max_lateral_speed=max_lateral)
+        self.goal_stop_response_s = goal_stop_response_s
         self.limiter=limiter;self.max_forward=max_forward;self.max_lateral=max_lateral
         self.final_goal_slow_radius=float(final_goal_slow_radius)
         self.final_task_goal=None if final_task_goal is None else np.asarray(final_task_goal[:2],float)
@@ -192,6 +194,15 @@ class SmoothExplorationTracker(ExplorationPathTracker):
         c,s=math.cos(heading),math.sin(heading)
         local=np.array([c*delta[0]+s*delta[1],-s*delta[0]+c*delta[1]])
         desired=np.asarray(action['move_by_speed'],float).copy()
+        stage_approach = (self.goal_stop_response_s is not None and self._waypoint_index == len(self._planned_path) - 1
+                          and not state.get('recovering_buffer') and not state.get('needs_replan'))
+        if stage_approach:
+            # Allow for the observed gait response separately from the command
+            # ramp. A loaded robot can need a sizeable request to take a step.
+            measured_speed = np.linalg.norm(self.limiter.measured[:2])
+            coast = self.goal_stop_response_s * measured_speed
+            speed_cap = math.sqrt(2 * self.limiter.linear_acceleration * max(0., remaining - coast))
+            desired[:2] *= min(1., speed_cap / max(np.linalg.norm(desired[:2]), 1e-9))
         if self.limiter.progress_position is None:
             self.limiter.progress_position=np.asarray(position[:2]).copy();self.limiter.progress_time=now
         elif np.linalg.norm(np.asarray(position[:2])-self.limiter.progress_position)>.05:
@@ -367,7 +378,13 @@ class SmoothExplorationTracker(ExplorationPathTracker):
             # Keep one continuous twist when possible. These alternatives are
             # all checked AFTER acceleration limiting, not just at the target.
             candidates=[]
-            for scale in [.75,.40,0.]:
+            scales = [.75, .40, 0.]
+            if stage_approach and staging_command is None and not state.get('observation_motion'):
+                # If accelerating would cross a wall, try the current gait speed
+                # on the requested ray before ramping down and back up next tick.
+                requested_speed = np.linalg.norm(desired[:2])
+                scales.insert(0, min(1., np.linalg.norm(self.limiter.command[:2]) / max(requested_speed, 1e-9)))
+            for scale in scales:
                 for yaw in ([desired[2]] if state.get('local_staging') else [desired[2],0.,-.6,.6]):
                     target=np.array([desired[0]*scale,desired[1]*scale,yaw])
                     cmd=self.limiter.preview(target,now)
