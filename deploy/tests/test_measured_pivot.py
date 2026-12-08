@@ -371,3 +371,33 @@ def test_field_turn_keeps_configured_yaw_rate_after_the_gait_starts(field, sign)
         request, state = stage.update(xy, sign*.04*tick, planner, [], engine.limiter, now)
         assert state['turn_rate_profile'] == 'sdk_configured_yaw'
         assert request[2] == pytest.approx(sign*engine.config['max_yaw_speed'])
+
+
+@pytest.mark.parametrize('blocked', [False, True])
+def test_direct_goal_pivot_resumes_translation_only_with_a_clear_route(field, blocked):
+    engine, _, _ = field
+    xy = np.array([1., -1.])
+    goal = (3., -1.)
+    engine.set_goal(goal, 0.)
+    engine.position = np.r_[xy, .35]
+    p = engine.planner
+    p.free[:] = True
+    p.planning_observed = p.free.copy()
+    tracker = engine._tracker([goal])
+    heading = math.pi/2
+    for tick in range(50):
+        p.control_time = 1. + .1*tick
+        if blocked and heading < .62:
+            p.free[p.cell((2.35, -1.))] = False
+        action, detail = tracker.action(xy, heading, p, [])
+        cmd = np.array(action['move_by_speed'])
+        if detail.get('direct_route_turn_handoff'):
+            assert not blocked and cmd[0] > 0. and cmd[2] < 0.
+            assert not detail['needs_replan'] and detail['body_motion_safe']
+            return
+        if blocked and heading < .3:
+            assert not np.any(cmd[:2])
+            return
+        heading += .1*cmd[2]
+        engine.limiter.observe(cmd, p.control_time)
+    pytest.fail('The pivot did not reach the walking handoff')

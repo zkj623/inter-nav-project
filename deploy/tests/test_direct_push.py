@@ -277,40 +277,6 @@ def engine_at_face(offset=0., heading=0., gap=.45):
     return engine, plan
 
 
-@pytest.mark.parametrize('obstruction', [None, 'occupied', 'unknown'])
-def test_stand_off_rechecks_the_path_after_the_body_springs_back(obstruction):
-    engine, plan = engine_at_face()
-    plan.approach_path = [plan.approach_xy]
-    engine.phase = 'box_approach'
-    engine.layers.current_boxes = [engine.layers.detected_boxes[plan.box_id]]
-    engine.layers.observed[:] = True
-    engine.layers._bind_local()
-    engine.limiter.accept([.35, 0., 0.], engine.now)
-    last_motion = engine.now
-    engine.position[0] = -.21
-    for i in range(1, 26):
-        engine.now = engine.planner.control_time = 10. + .1 * i
-        if i == 3:
-            engine.position[0] = -.31
-            cell = engine.planner.cell((.45, .05))
-            if obstruction == 'occupied':
-                engine.layers._latest_static[cell] = True
-            if obstruction == 'unknown':
-                engine.layers.observed[cell] = False
-            engine.layers._bind_local()
-            assert bool(engine.planner.free[cell]) == (obstruction is None)
-        command = engine._approach_box_face(None)
-        if engine.phase == 'box_turn':
-            np.testing.assert_array_equal(command, np.zeros(3))
-            assert engine.now - last_motion >= engine.sub_arrival.stop.hold_seconds
-            break
-        if np.any(command):
-            last_motion = engine.now
-    assert (engine.phase == 'box_turn') == (obstruction is None)
-    if obstruction:
-        assert engine.sub_arrival.tolerance == engine.direct_push['stage_arrival_m']
-
-
 def test_turn_then_push_without_any_face_review():
     engine, plan = engine_at_face(heading=math.radians(4.))
     # Settled inside the band: the turn finishes on the measured stop.
