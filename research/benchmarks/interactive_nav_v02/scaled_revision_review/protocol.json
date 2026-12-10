@@ -1,0 +1,41 @@
+{
+  "name": "GRScenes multiobject environment-only 1.20x revision",
+  "runtime": "/data20t/embodied/zkj/grscenes-benchmark-multiobject-s120-runtime",
+  "release_ready": false,
+  "status": "candidate_failed_validation_not_for_benchmark_comparison",
+  "source_runtime": "/data20t/embodied/zkj/grscenes-benchmark-v02-min5-runtime",
+  "environment_xyz_scale": 1.2,
+  "objects_geometry_scale": 1.0,
+  "robot_geometry_scale": 1.0,
+  "object_and_task_xy_scale": 1.2,
+  "z_unchanged": true,
+  "resolution_m": 0.03,
+  "manifest": "/data20t/embodied/zkj/grscenes-benchmark-multiobject-s120-runtime/candidate_manifest.json",
+  "manifest_sha256": "8fb20109a6be71ee7644b97aff1b5d34ccff881c562de0adda5a54ac1c23274a",
+  "evaluator_source": "/data20t/embodied/zkj/priority-rsi-feedback-20261207/harness/evaluation/evaluator.py",
+  "evaluator_sha256": "db5b2caa48eb3f09c438aac56170eba516cd82444730efe99b45487ad9c9e9d5",
+  "evaluator_validate_manifest_passed": true,
+  "tampered_manifest_rejected": true,
+  "benchmark_source_commit": "cef293f788b42ff0a445ecab5d6e94718cd6578f",
+  "revision_script_sha256": {
+    "scale_multiobject.py": "f700e86e9aeebbeca9a10f0357f2d0446042c332c1d6de352658647c573cadc4",
+    "validate_scaled_physics.py": "83f83a9121503c9567d863b719f55fe314609436d680d789b1af19827f79f140",
+    "freeze_scaled_revision.py": "6afb8e7e0ff5c6842ea76c36123ad438857864ee81a41f01d98180f063e15a0b",
+    "test_scale_multiobject.py": "acc4fa28ee2e46a14dc83e7b57997c9f9a946e210d366cb2f7211af915ef139d",
+    "smoke.py": "18a10ba5f6b64d064d2b434979f099307501b500b5bad65bb25321ad6389a1d9"
+  },
+  "runtime_hash_list_sha256": "33c614339a560a3455ad9fb6253241316f0a3109a574a0e29b15aff2597984ea",
+  "physical_gpu_used": 4,
+  "forbidden_gpus": [
+    5,
+    6,
+    7
+  ],
+  "geometry_passed": false,
+  "initial_passive_settling_passed": true,
+  "authored_pose_audit_passed": false,
+  "robot_start_stability_validated": false,
+  "robot_navigation_manipulation_validated": false,
+  "reference_semantics": "New shortest raster paths: required tasks all-parked state; controls initial state. Not optimal joint manipulation/navigation paths.",
+  "class_semantics": "Original classes preserved as declarations; failures are explicit in scaling_validation.json. No silent relabeling."
+}
