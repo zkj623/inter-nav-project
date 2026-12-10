@@ -53,3 +53,11 @@ The original source snapshot, per-scene scaling checks, physical reports and
 transformation audit are retained for review. Original classes remain declared
 classes even when validation fails. Changing layouts or endpoints to recover
 qualification is a separate design revision, not part of pure scaling.
+
+## Adjusted-layout follow-up
+
+The pure-scaled candidate failed 64 of 80 strict interaction-required checks.
+The separately authorized layout revision preserves all original object types
+and physical properties while changing object XY/yaw and task endpoints. See
+[SCALING_S120_ADJUSTED.md](SCALING_S120_ADJUSTED.md) for its build, validation
+and freezing workflow. The pure-scaled candidate is retained unchanged.
