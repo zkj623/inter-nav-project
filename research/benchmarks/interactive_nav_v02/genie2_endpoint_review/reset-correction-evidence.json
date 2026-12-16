@@ -1,0 +1,71 @@
+{
+  "superseded_run": "/data20t/embodied/zkj/grscenes-s120-genie2-endpoint-validation-20261216",
+  "superseded_checker_sha256": "0a54110c14b581f494d15c5f44aa219e5ef5da84eb5c37ee30db2978a9de266d",
+  "verified_checker_sha256": "434106ed66e99df0ca2ea76034289a48cfa417145572880893c00379309c8a81",
+  "cause": "World.reset calls Scene._finalize; RigidPrimView.initialize replaces default poses with current physics poses. set_default_state before reset is insufficient. Explicit post-reset poses and error assertions are required.",
+  "old_audit_result_file": "/data20t/embodied/zkj/grscenes-s120-genie2-endpoint-validation-20261216/reset-audit-soft/S04/S04-T06-goal_hold.json",
+  "old_audit_sha256": "dd789b3879be5ba50b2f413e82a4cda5edbc3fc4d7ac48058c574f222e2a944b",
+  "old_object_reset_audit": [
+    {
+      "instance_id": "O01",
+      "position": [
+        -12.569999694824219,
+        4.860000133514404,
+        0.004781268537044525
+      ],
+      "expected_position": [
+        -11.52,
+        3.6599999999999993,
+        0.015
+      ],
+      "position_error_m": 1.5945545152293337,
+      "orientation": [
+        0.7071065902709961,
+        6.984919309616089e-10,
+        -3.2741809263825417e-11,
+        0.7071069478988647
+      ]
+    },
+    {
+      "instance_id": "O02",
+      "position": [
+        -13.470000267028809,
+        5.849999904632568,
+        0.004781082272529602
+      ],
+      "expected_position": [
+        -14.76,
+        7.499999999999999,
+        0.015
+      ],
+      "position_error_m": 2.0944460012274835,
+      "orientation": [
+        1.0000001192092896,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "instance_id": "O03",
+      "position": [
+        -20.399999618530273,
+        1.440000057220459,
+        0.004781082272529602
+      ],
+      "expected_position": [
+        -18.48,
+        2.579999999999999,
+        0.015
+      ],
+      "position_error_m": 2.2329583137562756,
+      "orientation": [
+        0.7071068286895752,
+        -3.725290298461914e-09,
+        -2.3283064365386963e-09,
+        0.7071069478988647
+      ]
+    }
+  ],
+  "disposition": "All old aggregate counts discarded. Every task and mode rerun in verified output with explicit audited placement. After instability a full physics reset is used."
+}

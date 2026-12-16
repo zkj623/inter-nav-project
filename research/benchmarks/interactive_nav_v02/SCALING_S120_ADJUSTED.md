@@ -101,3 +101,20 @@ new. Do not combine old and new trial metrics under one manifest. For required
 tasks, references are shortest nominal paths with all objects parked; controls
 use the initial state's objects-absent-equivalent optimum. These are not joint
 navigation/manipulation optima.
+
+## Genie2 endpoint physics validation (2026-12-16)
+
+The frozen dataset was subsequently tested with the actual standby Genie2 model.
+100 tasks completed 300 primary endpoint checks, 20 goal-region follow-ups and
+8 independent full-reset confirmations. Static initialization met posture/drift/
+velocity requirements at 96/100 starts; 93/100 also passed the contact checks.
+The combined start-and-turn check passed at 85/100 tasks. Local stops within the
+official goal radius were observed for 95/100 tasks; 89/100 additionally passed
+posture, joint-hold and contact checks. These are endpoint diagnostics, not full
+navigation/manipulation success rates. Known initialization and goal-region
+issues remain; geometry/passive-object release readiness must not be treated as
+robot physical readiness. The frozen runtime was not changed.
+
+See [results](genie2_endpoint_review/RESULTS_README.md),
+[full report](genie2_endpoint_review/REPORT.md), and
+[reproduction instructions](GENIE2_ENDPOINT_VALIDATION.md).

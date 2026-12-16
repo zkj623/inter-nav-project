@@ -1,0 +1,37 @@
+{
+  "runtime": "/data20t/embodied/zkj/grscenes-benchmark-multiobject-s120-adjusted-runtime",
+  "runtime_manifest_sha256": "5770c621cade83c038bff5cb9f0c920e7a538b3bfce5aa3318b224262226cab7",
+  "runtime_protocol_sha256": "2ffb83a6a55e28fcc185a99bdf582b8438bdb75f517b5c0f8f90643175dad4c9",
+  "checker_sha256": "434106ed66e99df0ca2ea76034289a48cfa417145572880893c00379309c8a81",
+  "robot_asset_sha256": "5075860be883d02afef4b39d95530005201721cbedbbc712a4f139c942b975ab",
+  "prepared_robot_sha256": "fd24db92fca3ccd18f07742ed5f9cbc5ed22d20f03c8727559384bc4530a0679",
+  "standby_config_sha256": "4e83522a4669ba7822251a4c57ed90d9d463365729250fc88a2bca7b110411f0",
+  "expected_tasks": 100,
+  "expected_checks": 300,
+  "physical_gpus": [
+    0,
+    2,
+    3
+  ],
+  "forbidden_gpus": [
+    5,
+    6,
+    7
+  ],
+  "physics_hz": 120,
+  "measurements_hz": 10,
+  "hold_seconds": 5,
+  "start_turn_degrees": 90,
+  "goal_approach_m": 0.75,
+  "stopped_linear_m_s": 0.03,
+  "stopped_angular_rad_s": 0.05,
+  "stopped_seconds": 1.0,
+  "maximum_tilt_deg": 5,
+  "initial_hold_maximum_drift_m": 0.05,
+  "maximum_held_joint_error_rad": 0.05,
+  "contact_impulse_threshold_ns": 0.001,
+  "near_obstacle_flag_m": 0.05,
+  "maximum_goal_stop_error_m": 0.1,
+  "approach_screen_margin_m": 0.025,
+  "scope": "Endpoint initialization, 90-degree start turn, goal standby and 0.75m local physical arrival. Required-task goal states have original objects parked. Not full navigation/manipulation trials. Low obstacle projection is diagnostic only. No base teleport after each trial begins."
+}
