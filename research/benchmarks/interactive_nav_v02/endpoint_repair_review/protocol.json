@@ -1,0 +1,55 @@
+{
+  "name": "GRScenes multiobject 1.20x with physically validated robot endpoints",
+  "runtime": "/data20t/embodied/zkj/grscenes-benchmark-multiobject-s120-endpoints-validated-runtime",
+  "release_ready": true,
+  "release_ready_scope": "Geometric, passive-object, and local robot endpoint checks; full navigation/manipulation unvalidated",
+  "status": "geometry_passive_and_endpoint_physics_passed",
+  "source_runtime": "/data20t/embodied/zkj/grscenes-benchmark-v02-min5-runtime",
+  "environment_xyz_scale": 1.2,
+  "objects_geometry_scale": 1.0,
+  "robot_geometry_scale": 1.0,
+  "object_and_task_xy_policy": "resampled after environment scaling to restore strict benchmark constraints",
+  "z_unchanged": true,
+  "resolution_m": 0.03,
+  "manifest": "/data20t/embodied/zkj/grscenes-benchmark-multiobject-s120-endpoints-validated-runtime/manifest.json",
+  "manifest_sha256": "cc495423bba20e261b5d055f8aba0c64ed5f24c80e7a60b13be9d523588e5663",
+  "evaluator_source": "/data20t/embodied/zkj/priority-rsi-feedback-20261207/harness/evaluation/evaluator.py",
+  "evaluator_sha256": "db5b2caa48eb3f09c438aac56170eba516cd82444730efe99b45487ad9c9e9d5",
+  "evaluator_validate_manifest_passed": true,
+  "tampered_manifest_rejected": true,
+  "benchmark_source_commit": "cef293f788b42ff0a445ecab5d6e94718cd6578f",
+  "revision_script_sha256": {
+    "adjust_scaled_layouts.py": "1848abf8fc58cbcc749d5194f039d2e0e341708fdb411daecc178b1eac9fb31a",
+    "design_scaled_layout.py": "254ffa1240413a55cfe630ff498eb3f8dcf92e40687c709e8547fa1d4c693506",
+    "diversify_tasks_adjusted.py": "15407238d4d6206fc5055659a185f8b42b157496e32d21d4fd94e4ec3c502c34",
+    "build_adjusted_runtime.py": "61cc148a0f83f1bd5def7274ed625e7a90d0d5267359910000cf9b9b6c1fbcae",
+    "validate_adjusted_physics.py": "ecd5b09c6ab01b161966bbddd833fc76b8e8781ccb76de9e207b14de9a20fa7f",
+    "freeze_adjusted_revision.py": "f483e22ca94d6603e9e8bc32c03e32d15bd9fafb47136afce27aca495ed535ce",
+    "repair_scaled_parking.py": "896712366fab44815da0837c2aa07f7b368d626ea0a5c3eef78270266301e75d",
+    "smoke.py": "18a10ba5f6b64d064d2b434979f099307501b500b5bad65bb25321ad6389a1d9"
+  },
+  "runtime_hash_list_sha256": "a5f61e5f7767eef25f3f7f24e02fb0078d80930c20e5c44dd278ef6e12aafcf4",
+  "physical_gpu_used": [
+    4
+  ],
+  "forbidden_gpus": [
+    5,
+    6,
+    7
+  ],
+  "geometry_passed": true,
+  "initial_and_parked_passive_settling_passed": true,
+  "authored_pose_audit_passed": true,
+  "robot_start_stability_validated": true,
+  "robot_navigation_manipulation_validated": false,
+  "reference_semantics": "New shortest raster paths: required tasks all-parked state; controls initial state. Not optimal joint manipulation/navigation paths.",
+  "class_semantics": "80 strict interaction-required and 20 no-interaction-optimal tasks; original class IDs retained, endpoints resampled. Failures explicit in scaling_validation.json.",
+  "robot_endpoint_local_arrival_validated": true,
+  "endpoint_physics_validation_sha256": "debc0e03c8720b626afece5846e59995d03b597e2bb4dc63e8f01ceb5c53f53c",
+  "endpoint_physical_gpus": [
+    0,
+    1,
+    2,
+    3
+  ]
+}

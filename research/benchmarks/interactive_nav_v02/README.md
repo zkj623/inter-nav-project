@@ -1,5 +1,9 @@
 # GRScenes × Genie2 fixed-layout benchmark v0.2 — floor support and route length revision
 
+## Physically validated 1.20x endpoint revision (2026-12-16)
+
+The multi-object revision relocates 41 endpoints in 31 tasks. All 100 tasks passed the three local endpoint checks (300/300); scenes, objects and evaluation rasters are unchanged. Full navigation/manipulation remains unvalidated. Use the separate validated runtime documented in [GENIE2_ENDPOINT_REPAIR.md](GENIE2_ENDPOINT_REPAIR.md); the older frozen runtimes remain intact.
+
 This research prototype contains **10 scenes, 10 fixed initial layouts, and 100 navigation tasks**. Each scene has movable rigid objects and ten distinct, non-reversed start/goal pairs: eight interaction-required tasks and two optimal non-interaction controls. Every episode resets all objects to the same scene-level initial poses. Task selection never changes the layout. The 15 asset types come from `genie2-rsi` commit `c9ce1a5ba405905f4d626fe630c485ca60fe128a`.
 
 This benchmark is separate from the earlier stage-one delivery. Its platform is **Genie2/G2 CRS**, not Go2. It is a geometric task dataset and scene-loading prototype; it does not yet provide a validated G2 navigation/manipulation agent.
