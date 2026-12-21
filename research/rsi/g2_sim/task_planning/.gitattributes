@@ -1,0 +1,9 @@
+*.py text eol=lf
+*.md text eol=lf
+*.csv text eol=lf
+*.sh text eol=lf
+*.json text eol=lf
+records/SHA256SUMS text eol=lf
+# Preserve the audited source bytes. Execution metadata references their SHA-256 digests.
+execution/snapshot/** -text -whitespace
+evaluation/snapshot/** -text -whitespace

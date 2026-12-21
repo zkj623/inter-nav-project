@@ -1,5 +1,9 @@
 # inter-nav-project
 
+> **Phase 2 · Genie02 上层任务规划**　[代码与快速核验](research/rsi/g2_sim/task_planning/README.md) · [实验结果及失败记录](research/rsi/g2_sim/task_planning/RESULTS.md) · [复现步骤](research/rsi/g2_sim/task_planning/REPRODUCE.md)
+>
+> 本分支将多视角观测转换为局部物体实例，搜索移动对象、放置位置和离场路线，并检查双臂展开空间。七间房的 56 个交互任务中，50 个候选通过放置误差复核。物理执行单独统计，五次自定义搬篮中有一次在放宽躯干力矩后完成全流程。
+
 > **Phase 2 · Genie02 仿真**　[运行说明与实测记录](research/benchmarks/interactive_nav_v02/g2_navigation/phase2/README.md) · [S01 轨迹回放](research/benchmarks/interactive_nav_v02/g2_navigation/phase2/evidence/S01-results.html)。S01-T08 使用预设交互动作，完成到达停车，存在接触与碰撞。
 
 > **GRScenes v1-test · Genie02 编织篮测试版**　[使用说明与联调示例](research/benchmarks/interactive_nav_v02/BASKET_V1_TEST.md) · [任务清单](research/benchmarks/interactive_nav_v02/basket_test/tasks.csv) · [离线地图，下载后打开](research/benchmarks/interactive_nav_v02/basket_test/index.html)。本分支使用单一篮子模型。下文保留早期版本文档。
