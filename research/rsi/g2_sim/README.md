@@ -1,3 +1,13 @@
+# Genie02 交互行为学习
+
+[训练与开发入口](interaction_learning/README.md) · [实验结果和权重路径](interaction_learning/RESULTS.md)
+
+本分支集中维护 Genie02 双臂抓取、抬升与保持的 ACT 和 π0.5 实验。编织篮从 wb19c 开始，双篮联训看 j180，多物体微调看 Regular240 与 Pilot3。导航联调见 [phase2-genie2-sim-v1](https://github.com/zkj623/inter-nav-project/tree/phase2-genie2-sim-v1)。
+
+下方保留原项目历史说明。当前训练请使用上方入口。
+
+---
+
 <!-- natural-four-20261124 -->
 [四类全程姿态优化与新增验收](iterations/20261124_natural_four/README.md)：重建使用natural_workspace.py，四类必须同时通过物理与姿态验收。以下为历史记录。
 <!-- /natural-four-20261124 -->
