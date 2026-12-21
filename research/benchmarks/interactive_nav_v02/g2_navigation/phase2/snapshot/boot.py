@@ -1,0 +1,156 @@
+import sys,json,math,time,traceback,hashlib,os
+from pathlib import Path
+import numpy as np
+OUT=Path(os.environ['G2_OUT']);ASSETS=Path(os.environ['G2_MODEL_ROOT']);ACCEPT=Path(os.environ['G2_ACCEPT_ROOT']);sys.path[:0]=[str(ACCEPT),str(ASSETS)]
+assert not (OUT/'result.json').exists(),'Use a new run directory'
+assert (OUT/'g2_collision_footprint.json').exists(),'Prepare this posture and its collision footprint first'
+os.environ['G2_FOOTPRINT_PATH']=str(OUT/'g2_collision_footprint.json')
+task=json.loads((OUT/'task.json').read_text());result={'task':task['id'],'success':False,'reference_path_supplied':False,'offline_grid_supplied':False,'base_pose_teleport_after_reset':False,'actuation':'physical steering and wheel joint drives','scope':'Genie2 observed-only holonomic SE2 navigation with synchronous simulated range sensing and acceptance-style recording'}
+from isaacsim import SimulationApp
+app=SimulationApp({'headless':True,'active_gpu':int(os.environ.get('G2_GPU','0')),'physics_gpu':int(os.environ.get('G2_GPU','0')),'multi_gpu':False})
+samples=[];events=[];clearance_samples=[];writer=None;video_frames=0;streams={};pts=np.empty((0,3));visible_returns=np.empty((0,3))
+try:
+ import omni.usd,cv2
+ from omni.isaac.sensor import Camera
+ from omni.isaac.core.utils.viewports import set_camera_view
+ from pxr import UsdLux,PhysxSchema,PhysicsSchemaTools,UsdShade,Sdf,Gf
+ from omni.isaac.core import World
+ from omni.isaac.core.articulations import Articulation
+ from omni.isaac.core.utils.types import ArticulationAction
+ from grutopia_extension.sensors.physx_lidar import _SynchronizedRotatingLidarPhysX,_points_array,_transform_points
+ from grutopia_extension.sensors.lidar_returns import exclude_robot_returns
+ from grutopia_extension.interactive_navigation.mapping import MappingConfig
+ from grutopia_extension.interactive_navigation.box_push_navigation import BoxPushPlanner
+ from g2_online_map import OnlineNavigationMap
+ from g2_holonomic_navigation import G2Navigator
+ from g2_pose_planning import PoseGoalPlanner
+ from g2_start_recovery import StartupRecovery
+ from g2_kinematics import Kinematics
+ from pxr import UsdGeom
+ omni.usd.get_context().open_stage(str(OUT/'scene.usda'))
+ stage=omni.usd.get_context().get_stage()
+ for prim in stage.Traverse():
+  if prim.IsA(UsdGeom.Imageable):
+   UsdGeom.Imageable(prim).CreateVisibilityAttr('invisible' if any(t in str(prim.GetPath()) for t in ('NativeCollision','CollisionMesh','AuditedConvexPieces','HDR_Sphere')) else 'inherited')
+ print('UPAXIS',UsdGeom.GetStageUpAxis(stage),flush=True)
+ contacts=[];self_contacts=[]
+ for prim in stage.Traverse():
+  if str(prim.GetPath()).startswith('/robot/') :
+   from pxr import UsdPhysics
+   if prim.HasAPI(UsdPhysics.RigidBodyAPI):PhysxSchema.PhysxContactReportAPI.Apply(prim).CreateThresholdAttr(0.)
+ def on_contact(headers,data):
+  for h in headers:
+   a=str(PhysicsSchemaTools.intToSdfPath(h.actor0));b=str(PhysicsSchemaTools.intToSdfPath(h.actor1))
+   if a.startswith('/robot') and b.startswith('/robot'):
+    values=[data[i] for i in range(h.contact_data_offset,h.contact_data_offset+h.num_contact_data)]
+    impulse=max((float(np.linalg.norm(np.array(v.impulse))) for v in values),default=0.)
+    if impulse>.001:self_contacts.append({'step':int(world.current_time_step_index),'actor0':a,'actor1':b,'maximum_impulse_ns':impulse})
+   if a.startswith('/robot') != b.startswith('/robot'):
+    values=[data[i] for i in range(h.contact_data_offset,h.contact_data_offset+h.num_contact_data)]
+    contacts.append({'step':int(world.current_time_step_index),'actor0':a,'actor1':b,'minimum_separation_m':min((float(v.separation) for v in values),default=None),'maximum_impulse_ns':max((float(np.linalg.norm(np.array(v.impulse))) for v in values),default=0.),'points':[{'position':list(v.position),'normal':list(v.normal),'impulse':list(v.impulse),'separation':float(v.separation)} for v in values]})
+ import omni.physx
+ contact_sub=omni.physx.get_physx_simulation_interface().subscribe_contact_report_events(on_contact)
+ light=UsdLux.DomeLight.Define(stage,'/World/ReviewLight');light.CreateIntensityAttr(2000.)
+ for _ in range(10):app.update()
+ world=World(physics_dt=1/120,rendering_dt=1/25,stage_units_in_meters=1.)
+ robot=world.scene.add(Articulation('/robot',name='g2'))
+ yaw=task['start_yaw_rad'];start=np.array(task['start_position_m']);start[2]=.04;quat=np.array([math.cos(yaw/2),0,0,math.sin(yaw/2)])
+ robot.set_default_state(position=start,orientation=quat)
+ # Same synchronized PhysX LiDAR implementation as the acceptance release.
+ # Synchronous simulated range sampling: one pose and one query result per beam.
+ from scipy.spatial.transform import Rotation
+ sensor_mounts=[(np.array([0.,0.,.55]),7,180),(np.array([.41,0,.23]),5,90),(np.array([-.41,0,.23]),5,90),(np.array([0,.35,.23]),5,90),(np.array([0,-.35,.23]),5,90)]
+ beams=[]
+ for mount,nv,nh in sensor_mounts:
+  az,el=np.meshgrid(np.linspace(-np.pi,np.pi,nh,endpoint=False),np.linspace(-np.pi/6 if nv==7 else -np.pi/9,np.pi/6 if nv==7 else np.pi/9,nv));beams.append(np.column_stack((np.cos(el.ravel())*np.cos(az.ravel()),np.cos(el.ravel())*np.sin(az.ravel()),np.sin(el.ravel()))))
+ from omni.isaac.core.prims import RigidPrim
+ basketpath='/World/Objects/O03'
+ ap=PhysxSchema.PhysxRigidBodyAPI.Apply(stage.GetPrimAtPath(basketpath));ap.CreateSolverPositionIterationCountAttr(32);ap.CreateSolverVelocityIterationCountAttr(8)
+ baskets=[world.scene.add(RigidPrim('/World/Objects/O0'+str(i),name='basket'+str(i))) for i in range(1,4)]
+ obj=baskets[2]
+ world.reset();query=omni.physx.get_physx_scene_query_interface()
+ recording=os.environ.get('G2_RECORD','0')=='1'
+ if recording:
+  from types import SimpleNamespace
+  from grutopia_extension.interactive_navigation.visualization import FollowingRobotCamera,InteractionVideoRecorder
+  from g2_task_recording import TaskVideoRecorder
+  cameras=[]
+  for n in ('ReviewFirst','ReviewThird'):
+   cam=Camera('/World/'+n,resolution=(1280,736));cam.initialize();cam.set_clipping_range(.05,100.);cameras.append(SimpleNamespace(camera=cam))
+  from scipy.spatial.transform import Rotation
+  def aim(cam,eye,target):
+   forward=np.asarray(target)-eye;forward/=np.linalg.norm(forward);right=np.cross(forward,[0.,0.,1.] if abs(forward[2])<.99 else [0.,1.,0.]);right/=np.linalg.norm(right);up=np.cross(right,forward);qc=Rotation.from_matrix(np.column_stack([right,up,-forward])).as_quat();cam.camera.set_world_pose(eye,np.r_[qc[3],qc[:3]],camera_axes='usd')
+  def update_cameras(pos,yaw):
+   f=np.array([np.cos(yaw),np.sin(yaw),0.]);aim(cameras[0],pos+np.array([0,0,1.50])+.43*f,pos+np.array([0,0,1.35])+3*f)
+   # Ceiling clipping is visual only; the physics scene remains intact.
+   eye=pos+np.array([0,0,6.])+.25*f;target=eye-np.array([0,0,6.]);up=f;forward=np.array([0,0,-1.]);right=np.cross(forward,up);qc=Rotation.from_matrix(np.column_stack([right,up,-forward])).as_quat();cameras[1].camera.set_world_pose(eye,np.r_[qc[3],qc[:3]],camera_axes='usd')
+  cameras[0].camera.set_focal_length(1.5);cameras[1].camera.set_focal_length(2.);cameras[1].camera.set_clipping_range(4.05,100.)
+  update_cameras(start,yaw)
+  from restore_g2_visuals import restore_original_visuals
+  restore_original_visuals(stage,os.environ['G2_VISUAL_SCENE'],ASSETS/'robot_assets/g2_contact_inertia_fixed.usdc',OUT/'visual-material-audit.json')
+  for i,xy in enumerate([(-.5,-1.5),(0.,0.),(1.5,1.)]):
+   lamp=UsdLux.SphereLight.Define(stage,'/World/StaticReview'+str(i));lamp.CreateIntensityAttr(3000.);lamp.CreateRadiusAttr(.25);UsdGeom.Xformable(lamp).AddTranslateOp().Set((xy[0],xy[1],2.2))
+  lamp=UsdLux.SphereLight.Define(stage,'/World/CameraLight');lamp.CreateIntensityAttr(3000.);lamp.CreateRadiusAttr(.1);lampop=UsdGeom.Xformable(lamp).AddTranslateOp();lampop.Set(tuple(start+np.array([0,0,2.2])))
+  native=TaskVideoRecorder.__new__(TaskVideoRecorder);native.task={'id':task['id'],'start':task['start_position_m'][:2],'goal':task['goal_position_m'][:2]};native.map_size=(1280,720);native.map_plot_width=1000;native._trajectory=[];native._map_viewport=(0,0,1000,720)
+  cloud=np.empty((0,3))
+  for prim in stage.Traverse():
+   if 'HDR_Sphere' in str(prim.GetPath()) and prim.IsA(UsdGeom.Imageable):UsdGeom.Imageable(prim).CreateVisibilityAttr('invisible')
+
+  writer=cv2.VideoWriter(str(OUT/'simulation-recording.mp4'),cv2.VideoWriter_fourcc(*'mp4v'),25.,(1920,1080))
+  assert writer.isOpened()
+  for label in ('first_person','third_person','online_map','lidar_points'):
+   streams[label]=cv2.VideoWriter(str(OUT/(label+'.mp4')),cv2.VideoWriter_fourcc(*'mp4v'),25.,(960,540))
+  (OUT/'sensor_frames').mkdir(exist_ok=True)
+ names=robot.dof_names;k=Kinematics(ASSETS/'generated/g2_crs_omnipicker.urdf');pose=json.loads((OUT/'pose.json').read_text())
+ q=np.array([pose.get(k.by_name[n]['mimic']['joint'],0)*float(k.by_name[n]['mimic'].get('multiplier',1))+float(k.by_name[n]['mimic'].get('offset',0)) if k.by_name[n]['mimic'] else pose.get(n,0) for n in names]);robot.set_joint_positions(q);robot.set_joint_velocities(np.zeros(len(names)))
+ wheels=[i for i,n in enumerate(names) if 'wheel' in n and n.endswith('joint2')];steers=[i for i,n in enumerate(names) if 'wheel' in n and n.endswith('joint1')];active=[i for i,n in enumerate(names) if not k.by_name[n]['mimic'] and i not in wheels]
+ assert len(wheels)==4 and len(steers)==4,(names,wheels,steers)
+ kp=np.array([0 if i in wheels or k.by_name[n]['mimic'] else 100000 if 'body_joint' in n else 1000 for i,n in enumerate(names)],float);kd=np.array([0 if k.by_name[n]['mimic'] else 5000 if 'body_joint' in n else 100 for n in names],float)
+ robot.get_articulation_controller().set_gains(kps=kp,kds=kd);robot._articulation_view.set_max_efforts(np.array([[0 if k.by_name[n]['mimic'] else k.by_name[n]['effort'] for n in names]]))
+ # Bounds are a generic empty workspace, not a ground-truth occupancy prior.
+ limits=task['map_limits'];res=.05;planner=BoxPushPlanner(np.ones((600,600),bool),limits,resolution=res,robot_radius=.36);config=MappingConfig(x_limits=tuple(limits[0]),y_limits=tuple(limits[1]),grid_resolution=res,robot_radius=.36,obstacle_height=(.035,1.8))
+ layers=OnlineNavigationMap(planner,config,local_hz=10,global_hz=1);navigator=G2Navigator(limits,res,yaw);pose_planner=PoseGoalPlanner(limits,res);startup_recovery=StartupRecovery(OUT);goal=np.array(task['goal_position_m'][:2]);path=[];endpoint=None;kind='wait';settled=0;last_progress=0;best=float('inf');reason='watchdog';t0=time.time();physics_start=world.current_time
+ result['acceptance_reference_hashes']={n:hashlib.sha256((ACCEPT/'grutopia_extension/interactive_navigation'/n).read_bytes()).hexdigest() for n in ('online_navigation_map.py','online_navigation_decision.py','box_push_navigation.py','mapping.py')}
+ result['sensor']='Synchronous PhysX scene-query range sensor; upper 180x7 plus four low sensors 90x5; range 5 m; each beam carries same-tick origin and hit; no scene geometry prior';result['g2_adaptations']=['forward-preferred SE2 action costs and turn-before-translate control','four wheel holonomic steering','tucked arms','full body footprint SE2 planning','upper plus low range sensing','observed goal region and stopped confirmation'];result['initial_map_observed_cells']=int(layers.observed.sum())
+ def actuate(v,side,omega):
+  targets=q.copy();vel=[];measured=robot.get_joint_positions();alignment=1.
+  for idx in wheels:
+   n=names[idx];steer=next(i for i in steers if names[i].split('_',1)[1]==n.split('_',1)[1].replace('joint2','joint1'));x=.23 if 'front' in n else -.23;y=.218 if 'lwheel' in n else -.218;vx=v-omega*y;vy=side+omega*x;a=math.atan2(vy,vx) if abs(vx)+abs(vy)>1e-8 else measured[steer];speed=math.hypot(vx,vy)/.07
+   raw=a;lower=k.by_name[names[steer]]['lower'];upper=k.by_name[names[steer]]['upper']
+   candidates=[raw+j*math.pi for j in range(-2,3) if lower+.01<=raw+j*math.pi<=upper-.01]
+   a=min(candidates,key=lambda candidate:abs(candidate-measured[steer]));speed*=math.cos(a-raw)
+   targets[steer]=a;alignment=min(alignment,max(0.,math.cos(a-measured[steer])));vel.append(speed*math.cos(a-measured[steer]))
+  if step%120==0:(OUT/'steering_live.json').write_text(json.dumps({'alignment':alignment,'steer_measured':[float(measured[i]) for i in steers],'steer_target':[float(targets[i]) for i in steers],'wheel_velocity':vel}))
+  robot.apply_action(ArticulationAction(joint_positions=targets[active],joint_indices=np.array(active)))
+  robot.apply_action(ArticulationAction(joint_velocities=np.array(vel),joint_indices=np.array(wheels)))
+
+ from gravity_compensation import GravityCompensation
+ gravitymodel=GravityCompensation()
+ plan=json.load(open(Path(os.environ['G']).parent/'basket_test/grasp_seed.json'))['plan']
+ origq=q.copy()
+ HOME=Path(os.environ['H'])
+ def tune():
+  for i,n in enumerate(names):
+   if 'gripper' in n and not k.by_name[n]['mimic']:kp[i]=20;kd[i]=1
+   if 'body_joint' in n:k.by_name[n]['effort']=1e7
+  robot.get_articulation_controller().set_gains(kps=kp,kds=kd)
+  robot._articulation_view.set_max_efforts(np.array([[0 if k.by_name[n]['mimic'] else k.by_name[n]['effort'] for n in names]]))
+ tune()
+ print('READY',robot.get_world_pose(),obj.get_world_pose(),flush=True)
+ for seq in range(1,9):
+  code=HOME/('trial%d.py'%seq)
+  for _ in range(1200):
+   if code.exists() or (HOME/'finish').exists():break
+   time.sleep(1)
+  if not code.exists():break
+  if seq>1:
+   world.reset();tune()
+  sub=OUT/('trial%d'%seq);sub.mkdir()
+  q=origq.copy();contacts.clear();self_contacts.clear();step=0
+  try:exec(compile(code.read_text(),str(code),'exec'),globals())
+  except Exception:traceback.print_exc()
+  print('DONE',seq,flush=True)
+  (sub/'done').write_text('done')
+except Exception:
+ traceback.print_exc()
+finally:app.close()

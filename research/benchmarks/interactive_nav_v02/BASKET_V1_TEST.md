@@ -1,5 +1,7 @@
 # GRScenes v1-test · Genie02 编织篮交互测试
 
+> **Phase 2 · Genie02 仿真**　[运行说明与实测记录](g2_navigation/phase2/README.md) · [S01 轨迹回放](g2_navigation/phase2/evidence/S01-results.html)。S01-T08 使用预设交互动作，完成到达停车，存在接触与碰撞。
+
 用于联调场景加载、纯导航、篮子识别、抓取和搬运。所有可移动实例都使用同一种提手编织篮 `basket_woven`，每个场景有 O01、O02、O03 三个独立刚体。静态家具仍属于环境。跨场景可以共用一套抓取姿态，跟踪时仍需区分实例。
 
 | 项目 | 测试版 |
@@ -27,7 +29,7 @@ OUT="$HOME/basket-trials/$(date +%Y%m%d-%H%M%S)"
 
 纯导航入口沿用 [Genie02 RSI-Nav](https://github.com/zkj623/inter-nav-project/tree/3f68ee7f066e681ebec0b1878842189b26abf48e) 的 Voronoi 规划、同步射线建图和轮关节驱动，只接受 20 个对照任务。原版和测试版的 SHA-256 校验独立。使用 GPU 0–4，每次指定新目录。默认 180 仿真秒，关闭录像，查看 `prepare.log`、`run.log`、`result.json`、`trajectory.json` 和 `navigation-audit.json`。到达要求距离 ≤0.5 m、线速度 <0.03 m/s、角速度 <0.05 rad/s，仿真 2 秒后连续 10 个控制样点满足条件。
 
-运行依赖服务器上的 Isaac Sim 4.2 环境、独立检出的 `rsi-nav-v1`（`--rsi /data20t/embodied/zkj/rsi-nav-private-migration-20261113`，提交 `aad62d74`）和 Genie02 模型（`--model /data20t/embodied/zkj/inter-nav-results/g2-migration-20261111`）。外部 GRScenes 底层场景和模型二进制文件需保留在服务器，见仓库的 `NOTICE.md`。
+运行依赖服务器上的 Isaac Sim 4.2 环境、独立检出的 `phase1-quadruped-v-final`（`--rsi /data20t/embodied/zkj/rsi-nav-private-migration-20261113`，提交 `aad62d74`）和 Genie02 模型（`--model /data20t/embodied/zkj/inter-nav-results/g2-migration-20261111`）。外部 GRScenes 底层场景和模型二进制文件需保留在服务器，见仓库的 `NOTICE.md`。
 
 ## 2. 接入交互框架
 

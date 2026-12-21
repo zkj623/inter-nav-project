@@ -1,12 +1,14 @@
 # Genie2 navigation with RSI Voronoi guidance
 
+> **Phase 2 · Genie02 仿真**　[运行说明与实测记录](phase2/README.md) · [S01 轨迹回放](phase2/evidence/S01-results.html)。S01-T08 使用预设交互动作，完成到达停车，存在接触与碰撞。
+
 > **GRScenes v1-test · Genie02 编织篮测试版**　[使用说明与联调示例](../BASKET_V1_TEST.md) · [任务清单](../basket_test/tasks.csv) · [离线地图，下载后打开](../basket_test/index.html)。本分支使用单一篮子模型。下文保留早期版本文档。
 
 This directory implements observed-only, noninteractive navigation for Genie2 CRS/Omnipicker. Its default posture is the exact `standby_joint_positions_rad` field in `genie2-rsi:research/rsi/g2_sim/standby_preparation_config.json`, bundled here with source commit and SHA-256 provenance. The adapter targets the minimum-5m GRScenes benchmark. Latest Voronoi-guided original-start retests cover **S01-T10**, **S03-T09**, and **S07-T10**. See the current validation summary for the checks actually completed with this posture.
 
 ## Current route architecture
 
-The runtime directly reuses `ConnectedVoronoiPathPlanner` (including its clearance-weighted skeleton search), `SemanticVoronoiGraph`, initial attachment trimming and the same-mask grid fallback from the `rsi-nav-v1` source checkout. Exact upstream commit/module hashes are in `voronoi-source-provenance.json`. `G2_ACCEPT_ROOT` must point to that checkout, not an arbitrary main-branch checkout.
+The runtime directly reuses `ConnectedVoronoiPathPlanner` (including its clearance-weighted skeleton search), `SemanticVoronoiGraph`, initial attachment trimming and the same-mask grid fallback from the `phase1-quadruped-v-final` source checkout. Exact upstream commit/module hashes are in `voronoi-source-provenance.json`. `G2_ACCEPT_ROOT` must point to that checkout, not an arbitrary main-branch checkout.
 
 The roadmap comes only from online observed cells admitting at least one safe Genie2 heading. It already accounts for the full robot footprint, so the RSI occupancy adapter does not add a second circular robot-radius inflation. The original planner uses 0.30 m reference spacing and a 0.30 m clearance-cost weight. That weight is a cost coefficient, not a guaranteed 30 cm obstacle gap.
 
@@ -47,7 +49,7 @@ Runtime clearance logging requires Shapely 2.x (`python -m pip install 'shapely>
 | `g2_collision_footprint.json` | Measured native-collision projection. |
 | `standby_preparation_config.json`, `standby_pose_origin.json` | Original RSI configuration and its pinned source provenance; only the standby field is loaded. |
 | `g2_standby_pose.py` | Validate standby targets and compute their enabled native collision projection. |
-| `g2_task_recording.py`, `g2_visualization.py` | Adapted rsi-nav-v1 review renderer: first person, yaw-following overhead, global/local maps, accumulated point cloud. |
+| `g2_task_recording.py`, `g2_visualization.py` | Adapted phase1-quadruped-v-final review renderer: first person, yaw-following overhead, global/local maps, accumulated point cloud. |
 | `restore_g2_visuals.py`, `g2_preview_materials.py` | Recover original scene material networks, textures and UVs, with supported MDL-to-preview conversion and physics-material checks. |
 | `audit_g2_navigation.py` | Audit completion, stopping, sampled continuity and contact forces. |
 | `audit_forward_motion.py` | Measure actual displacement relative to measured body yaw, distinguishing forward, lateral and reverse movement. |
@@ -55,7 +57,7 @@ Runtime clearance logging requires Shapely 2.x (`python -m pip install 'shapely>
 
 ## Run
 
-Use the existing Isaac Sim 4.2 environment and an accessible `rsi-nav-v1` checkout. This experiment is an adapter to those assets, not an independent installer. Set paths to the directories on the machine running the test:
+Use the existing Isaac Sim 4.2 environment and an accessible `phase1-quadruped-v-final` checkout. This experiment is an adapter to those assets, not an independent installer. Set paths to the directories on the machine running the test:
 
 ```bash
 export G2_ACCEPT_ROOT=/path/to/rsi-nav
@@ -85,7 +87,7 @@ The runner saves `result.json`, `trajectory.json`, `events.json`, `contacts.json
 
 Contact reports are not collision counts. The audit treats a force-bearing point as support when its absolute vertical normal exceeds 0.7 and its height is below 0.08 m; it reports the remaining force-bearing points separately. This geometric rule handles floor pieces whose actor names are `door` or `other`. Review the raw normals, positions and impulses when using a different terrain.
 
-Videos are recordings of the same physical run, with source diffuse textures/colors converted to UsdPreviewSurface and review lighting. `restore_g2_visuals.py` copies source material networks and UV attributes into a visual namespace without importing source geometry; `visual-material-audit.json` checks texture availability and unchanged effective physics material parameters. Collision proxy meshes are hidden visually while remaining active physically. No cross-run camera composition is used for the final validation video. The point-cloud view uses actual range hits, excludes no-hit endpoints, and extends the acceptance renderer's height range to 0.035–1.8 m for G2. The original rsi-nav-v1 module hashes in a result are baseline provenance; `source-hashes.json` identifies the actual adapted modules.
+Videos are recordings of the same physical run, with source diffuse textures/colors converted to UsdPreviewSurface and review lighting. `restore_g2_visuals.py` copies source material networks and UV attributes into a visual namespace without importing source geometry; `visual-material-audit.json` checks texture availability and unchanged effective physics material parameters. Collision proxy meshes are hidden visually while remaining active physically. No cross-run camera composition is used for the final validation video. The point-cloud view uses actual range hits, excludes no-hit endpoints, and extends the acceptance renderer's height range to 0.035–1.8 m for G2. The original phase1-quadruped-v-final module hashes in a result are baseline provenance; `source-hashes.json` identifies the actual adapted modules.
 
 See `validation-summary.json` for the validated run results and their scope.
 

@@ -1,0 +1,48 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Genie02 · 编织篮联调记录</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff3f1;color:#193841;font:16px/1.65 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1100px;margin:26px auto;padding:0 20px}small{letter-spacing:2px;color:#146e69;font-weight:bold}h1{margin:0 0 14px;font-size:clamp(23px,3vw,32px)}
+section{background:white;padding:18px;border:1px solid #d6e1df;border-radius:14px;margin:14px 0}
+button{border:1px solid #c5d6d4;background:white;border-radius:7px;padding:8px 13px;font:inherit;cursor:pointer;color:#164141;margin:3px}
+button.on,#play{background:#145756;color:white}svg{display:block;width:100%;background:#f5f6f4;border-radius:10px;margin:10px 0;max-height:55vh}
+input{width:100%;accent-color:#147672;cursor:pointer}
+.row{display:flex;align-items:center;flex-wrap:wrap;gap:14px}.row b{color:#086763}p{color:#49636a;margin:8px 0}#marks button{padding:4px 9px;font-size:14px}#stage{font-weight:700}footer{color:#526970;font-size:14px}
+</style><main><small>GRSCENES　/　V1-TEST　·　2026-12-21</small><h1>Genie02 编织篮场景试跑</h1>
+<nav><button id="eight">S01-T08　交互联调</button><button id="ten">S01-T10　纯导航</button></nav>
+<section><div id="summary"></div><svg id="map" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="实测轨迹俯视图"></svg>
+<div class="row"><span style="color:#1464bc">▶ 底盘与行驶轨迹</span><span style="color:#c16418">● 篮子 O03</span><span style="color:#9c2d63">◎ 目标及 0.5 m 容差</span></div>
+<input type="range" id="seek" aria-label="仿真时间" min="0" value="0"><div class="row"><button id="play">播放</button><span id="stage"></span><span id="values"></span></div>
+<div id="marks"></div></section>
+<footer>根据 Isaac Sim 物理仿真 10 Hz 采样记录绘制，地图使用评估栅格作为展示底图。箭头与圆点表示中心位置。T08 按已知目标实例和位姿编排接近、抓取与搬移动作，使用理想化躯干驱动和重力补偿。T10 使用原版纯导航入口。两项单次试验不能推算完整基准成功率。</footer></main>
+<script>
+const pack=__PACK__, $=id=>document.getElementById(id),m=$('map'),slider=$('seek');
+let d,frame,timer;
+function pause(){clearInterval(timer);timer=null;$('play').textContent='播放'}
+const P=(x,y)=>[(x-pack.origin[0])/.03+.5,pack.h-.5-(y-pack.origin[1])/.03];
+function show(i){
+ frame=Number(i);slider.value=frame;
+ const a=d.rows[frame], p=P(a[1],a[2]), g=P(...d.goal),path=d.rows.slice(0,frame+1).map(r=>P(r[1],r[2])).join(' ');
+ let out='<image href="data:image/png;base64,'+pack.image+'" width="'+pack.w+'" height="'+pack.h+'" transform="translate(0 '+pack.h+') scale(1 -1)"/>';
+ out+='<circle cx="'+g[0]+'" cy="'+g[1]+'" r="16.67" fill="#b736651a" stroke="#ac3363" stroke-width="1.3" stroke-dasharray="3 2"/><circle cx="'+g[0]+'" cy="'+g[1]+'" r="3" fill="#ac3363"/>';
+ out+='<polyline points="'+path+'" fill="none" stroke="#1464bc" stroke-width="2"/>';
+ if(a[5]!=null){
+ const b=P(a[5],a[6]);
+ out+='<polyline points="'+d.rows.slice(0,frame+1).map(r=>P(r[5],r[6])).join(' ')+'" fill="none" stroke="#da7622" stroke-width="1.6"/><circle cx="'+b[0]+'" cy="'+b[1]+'" r="6.6" stroke="#763209" fill="#ef9d39"/>';
+ }
+ out+='<path d="M9 0 L-6 -6 -3 0 -6 6 Z" fill="#1464bc" stroke="white" transform="translate('+p+') rotate('+(-a[3]*180/Math.PI)+')"/>';
+ m.innerHTML=out;$('stage').textContent=a[0].toFixed(1)+' s　'+a[8];
+ $('values').textContent='距目标 '+a[4].toFixed(3)+' m'+(a[5]!=null?'　篮子高度 '+Math.max(0,a[7]*100).toFixed(1)+' cm':'');
+}
+function choose(id){
+ pause();d=pack[id];slider.max=d.rows.length-1;
+ for(const key of ['eight','ten'])$(key).className=key===id?'on':'';
+ m.setAttribute('viewBox',d.view.join(' '));$('summary').innerHTML='<div class="row"><b>'+d.title+'</b><span>终点距离 '+d.rows.at(-1)[4].toFixed(3)+' m　·　'+d.rows.at(-1)[0].toFixed(1)+' 仿真秒</span></div><p>'+d.note+'</p>';
+ $('marks').innerHTML='';
+ for(const [i,label] of d.marks){const b=document.createElement('button');b.textContent=label;b.onclick=()=>{pause();show(i)};$('marks').append(b)}
+ show(id==='eight'?d.focus:d.rows.length-1)
+}
+$('eight').onclick=()=>choose('eight');$('ten').onclick=()=>choose('ten');
+slider.oninput=()=>{pause();show(slider.value)};
+$('play').onclick=()=>{if(timer){pause();return}if(frame>=d.rows.length-1)show(0);$('play').textContent='暂停';timer=setInterval(()=>{if(frame>=d.rows.length-1)pause();else show(frame+1)},50)};
+choose('eight')
+</script></html>

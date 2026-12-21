@@ -1,0 +1,50 @@
+{
+  "task": "S01-T10",
+  "success": true,
+  "reference_path_supplied": false,
+  "offline_grid_supplied": false,
+  "base_pose_teleport_after_reset": false,
+  "actuation": "physical steering and wheel joint drives",
+  "scope": "Genie2 observed-only holonomic SE2 navigation with synchronous simulated range sensing and acceptance-style recording",
+  "acceptance_reference_hashes": {
+    "online_navigation_map.py": "d9aab09fe0fab88fc754348bf6eff25223a6c0ea406c7931a171476bbf5a448a",
+    "online_navigation_decision.py": "6928de29eb1a24c707da93135348f9f04e2196a1571ab14a618c458a1f6b8d4c",
+    "box_push_navigation.py": "a33e476b167cdf32331e5c5eca4f86a056d0f01dd795f7b6af2dcf4beae3f888",
+    "mapping.py": "83171c17e8ab527e87da8b981258f8595e5052d4be5e1bbe882490803a81065b"
+  },
+  "sensor": "Synchronous PhysX scene-query range sensor; upper 180x7 plus four low sensors 90x5; range 5 m; each beam carries same-tick origin and hit; no scene geometry prior",
+  "g2_adaptations": [
+    "forward-preferred SE2 action costs and turn-before-translate control",
+    "four wheel holonomic steering",
+    "tucked arms",
+    "full body footprint SE2 planning",
+    "upper plus low range sensing",
+    "observed goal region and stopped confirmation"
+  ],
+  "initial_map_observed_cells": 0,
+  "physics_elapsed_seconds": 67.90000354126096,
+  "reason": "goal_reached_and_stopped",
+  "final_distance_m": 0.4762489172179599,
+  "simulation_seconds": 67.9,
+  "wall_seconds": 385.40029644966125,
+  "final_speed_m_s": 0.00040665187407284975,
+  "final_angular_speed_rad_s": 0.0009933869587257504,
+  "maximum_tilt_deg": 0.0007795037551578517,
+  "scan_count": 3400,
+  "observed_cells": 19053,
+  "actual_path_length_m": 5.160805076552161,
+  "robot_environment_contact_events": 35011,
+  "protocol": {
+    "goal_tolerance_m": 0.5,
+    "capture_radius_m": 0.48,
+    "stopped_linear_m_s": 0.03,
+    "stopped_angular_rad_s": 0.05,
+    "hold_seconds": 1.0,
+    "new_sensor_configuration": true,
+    "ground_truth_scene_prior": false,
+    "maximum_steer_effort_nm": 15.0,
+    "maximum_wheel_effort_nm": 8.0
+  },
+  "video_frames": 0,
+  "video_role": "no video"
+}

@@ -1,5 +1,7 @@
 # inter-nav-project
 
+> **Phase 2 · Genie02 仿真**　[运行说明与实测记录](research/benchmarks/interactive_nav_v02/g2_navigation/phase2/README.md) · [S01 轨迹回放](research/benchmarks/interactive_nav_v02/g2_navigation/phase2/evidence/S01-results.html)。S01-T08 使用预设交互动作，完成到达停车，存在接触与碰撞。
+
 > **GRScenes v1-test · Genie02 编织篮测试版**　[使用说明与联调示例](research/benchmarks/interactive_nav_v02/BASKET_V1_TEST.md) · [任务清单](research/benchmarks/interactive_nav_v02/basket_test/tasks.csv) · [离线地图，下载后打开](research/benchmarks/interactive_nav_v02/basket_test/index.html)。本分支使用单一篮子模型。下文保留早期版本文档。
 
 Go2 open-vocabulary semantic exploration on an unknown occupancy map. This
