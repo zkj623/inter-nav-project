@@ -1,5 +1,7 @@
 # inter-nav-project
 
+> **Genie02 × GRScenes v1** · [纯导航运行说明](research/benchmarks/interactive_nav_v02/g2_navigation/RUN_V1.md) 包含服务器环境、任务选择、运行命令、结果审计和复现依赖。下方 Go2 示例是原仓库的独立演示。
+
 Go2 open-vocabulary semantic exploration on an unknown occupancy map. This
 repository is a self-contained slice of the InternUtopia / GRUtopia stack:
 Isaac Sim runtime, Unitree Go2 locomotion, RGB-D/LiDAR mapping, and semantic

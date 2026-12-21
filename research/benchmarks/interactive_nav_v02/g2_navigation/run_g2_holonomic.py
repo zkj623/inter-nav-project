@@ -7,7 +7,7 @@ assert (OUT/'g2_collision_footprint.json').exists(),'Prepare this posture and it
 os.environ['G2_FOOTPRINT_PATH']=str(OUT/'g2_collision_footprint.json')
 task=json.loads((OUT/'task.json').read_text());result={'task':task['id'],'success':False,'reference_path_supplied':False,'offline_grid_supplied':False,'base_pose_teleport_after_reset':False,'actuation':'physical steering and wheel joint drives','scope':'Genie2 observed-only holonomic SE2 navigation with synchronous simulated range sensing and acceptance-style recording'}
 from isaacsim import SimulationApp
-app=SimulationApp({'headless':True,'active_gpu':int(os.environ.get('G2_GPU','6')),'physics_gpu':int(os.environ.get('G2_GPU','6')),'multi_gpu':False})
+app=SimulationApp({'headless':True,'active_gpu':int(os.environ.get('G2_GPU','0')),'physics_gpu':int(os.environ.get('G2_GPU','0')),'multi_gpu':False})
 samples=[];events=[];clearance_samples=[];writer=None;video_frames=0;streams={};pts=np.empty((0,3));visible_returns=np.empty((0,3))
 try:
  import omni.usd,cv2
@@ -64,36 +64,38 @@ try:
  for mount,nv,nh in sensor_mounts:
   az,el=np.meshgrid(np.linspace(-np.pi,np.pi,nh,endpoint=False),np.linspace(-np.pi/6 if nv==7 else -np.pi/9,np.pi/6 if nv==7 else np.pi/9,nv));beams.append(np.column_stack((np.cos(el.ravel())*np.cos(az.ravel()),np.cos(el.ravel())*np.sin(az.ravel()),np.sin(el.ravel()))))
  world.reset();query=omni.physx.get_physx_scene_query_interface()
- from types import SimpleNamespace
- from grutopia_extension.interactive_navigation.visualization import FollowingRobotCamera,InteractionVideoRecorder
- from g2_task_recording import TaskVideoRecorder
- cameras=[]
- for n in ('ReviewFirst','ReviewThird'):
-  cam=Camera('/World/'+n,resolution=(1280,736));cam.initialize();cam.set_clipping_range(.05,100.);cameras.append(SimpleNamespace(camera=cam))
- from scipy.spatial.transform import Rotation
- def aim(cam,eye,target):
-  forward=np.asarray(target)-eye;forward/=np.linalg.norm(forward);right=np.cross(forward,[0.,0.,1.] if abs(forward[2])<.99 else [0.,1.,0.]);right/=np.linalg.norm(right);up=np.cross(right,forward);qc=Rotation.from_matrix(np.column_stack([right,up,-forward])).as_quat();cam.camera.set_world_pose(eye,np.r_[qc[3],qc[:3]],camera_axes='usd')
- def update_cameras(pos,yaw):
-  f=np.array([np.cos(yaw),np.sin(yaw),0.]);aim(cameras[0],pos+np.array([0,0,1.50])+.43*f,pos+np.array([0,0,1.35])+3*f)
-  # Ceiling clipping is visual only; the physics scene remains intact.
-  eye=pos+np.array([0,0,6.])+.25*f;target=eye-np.array([0,0,6.]);up=f;forward=np.array([0,0,-1.]);right=np.cross(forward,up);qc=Rotation.from_matrix(np.column_stack([right,up,-forward])).as_quat();cameras[1].camera.set_world_pose(eye,np.r_[qc[3],qc[:3]],camera_axes='usd')
- cameras[0].camera.set_focal_length(1.5);cameras[1].camera.set_focal_length(2.);cameras[1].camera.set_clipping_range(4.05,100.)
- update_cameras(start,yaw)
- from restore_g2_visuals import restore_original_visuals
- restore_original_visuals(stage,os.environ['G2_VISUAL_SCENE'],ASSETS/'robot_assets/g2_contact_inertia_fixed.usdc',OUT/'visual-material-audit.json')
- for i,xy in enumerate([(-.5,-1.5),(0.,0.),(1.5,1.)]):
-  lamp=UsdLux.SphereLight.Define(stage,'/World/StaticReview'+str(i));lamp.CreateIntensityAttr(3000.);lamp.CreateRadiusAttr(.25);UsdGeom.Xformable(lamp).AddTranslateOp().Set((xy[0],xy[1],2.2))
- lamp=UsdLux.SphereLight.Define(stage,'/World/CameraLight');lamp.CreateIntensityAttr(3000.);lamp.CreateRadiusAttr(.1);lampop=UsdGeom.Xformable(lamp).AddTranslateOp();lampop.Set(tuple(start+np.array([0,0,2.2])))
- native=TaskVideoRecorder.__new__(TaskVideoRecorder);native.task={'id':'T09','start':task['start_position_m'][:2],'goal':task['goal_position_m'][:2]};native.map_size=(1280,720);native.map_plot_width=1000;native._trajectory=[];native._map_viewport=(0,0,1000,720)
- cloud=np.empty((0,3))
- for prim in stage.Traverse():
-  if 'HDR_Sphere' in str(prim.GetPath()) and prim.IsA(UsdGeom.Imageable):UsdGeom.Imageable(prim).CreateVisibilityAttr('invisible')
+ recording=os.environ.get('G2_RECORD','0')=='1'
+ if recording:
+  from types import SimpleNamespace
+  from grutopia_extension.interactive_navigation.visualization import FollowingRobotCamera,InteractionVideoRecorder
+  from g2_task_recording import TaskVideoRecorder
+  cameras=[]
+  for n in ('ReviewFirst','ReviewThird'):
+   cam=Camera('/World/'+n,resolution=(1280,736));cam.initialize();cam.set_clipping_range(.05,100.);cameras.append(SimpleNamespace(camera=cam))
+  from scipy.spatial.transform import Rotation
+  def aim(cam,eye,target):
+   forward=np.asarray(target)-eye;forward/=np.linalg.norm(forward);right=np.cross(forward,[0.,0.,1.] if abs(forward[2])<.99 else [0.,1.,0.]);right/=np.linalg.norm(right);up=np.cross(right,forward);qc=Rotation.from_matrix(np.column_stack([right,up,-forward])).as_quat();cam.camera.set_world_pose(eye,np.r_[qc[3],qc[:3]],camera_axes='usd')
+  def update_cameras(pos,yaw):
+   f=np.array([np.cos(yaw),np.sin(yaw),0.]);aim(cameras[0],pos+np.array([0,0,1.50])+.43*f,pos+np.array([0,0,1.35])+3*f)
+   # Ceiling clipping is visual only; the physics scene remains intact.
+   eye=pos+np.array([0,0,6.])+.25*f;target=eye-np.array([0,0,6.]);up=f;forward=np.array([0,0,-1.]);right=np.cross(forward,up);qc=Rotation.from_matrix(np.column_stack([right,up,-forward])).as_quat();cameras[1].camera.set_world_pose(eye,np.r_[qc[3],qc[:3]],camera_axes='usd')
+  cameras[0].camera.set_focal_length(1.5);cameras[1].camera.set_focal_length(2.);cameras[1].camera.set_clipping_range(4.05,100.)
+  update_cameras(start,yaw)
+  from restore_g2_visuals import restore_original_visuals
+  restore_original_visuals(stage,os.environ['G2_VISUAL_SCENE'],ASSETS/'robot_assets/g2_contact_inertia_fixed.usdc',OUT/'visual-material-audit.json')
+  for i,xy in enumerate([(-.5,-1.5),(0.,0.),(1.5,1.)]):
+   lamp=UsdLux.SphereLight.Define(stage,'/World/StaticReview'+str(i));lamp.CreateIntensityAttr(3000.);lamp.CreateRadiusAttr(.25);UsdGeom.Xformable(lamp).AddTranslateOp().Set((xy[0],xy[1],2.2))
+  lamp=UsdLux.SphereLight.Define(stage,'/World/CameraLight');lamp.CreateIntensityAttr(3000.);lamp.CreateRadiusAttr(.1);lampop=UsdGeom.Xformable(lamp).AddTranslateOp();lampop.Set(tuple(start+np.array([0,0,2.2])))
+  native=TaskVideoRecorder.__new__(TaskVideoRecorder);native.task={'id':task['id'],'start':task['start_position_m'][:2],'goal':task['goal_position_m'][:2]};native.map_size=(1280,720);native.map_plot_width=1000;native._trajectory=[];native._map_viewport=(0,0,1000,720)
+  cloud=np.empty((0,3))
+  for prim in stage.Traverse():
+   if 'HDR_Sphere' in str(prim.GetPath()) and prim.IsA(UsdGeom.Imageable):UsdGeom.Imageable(prim).CreateVisibilityAttr('invisible')
 
- writer=cv2.VideoWriter(str(OUT/'simulation-recording.mp4'),cv2.VideoWriter_fourcc(*'mp4v'),25.,(1920,1080))
- assert writer.isOpened()
- for label in ('first_person','third_person','online_map','lidar_points'):
-  streams[label]=cv2.VideoWriter(str(OUT/(label+'.mp4')),cv2.VideoWriter_fourcc(*'mp4v'),25.,(960,540))
- (OUT/'sensor_frames').mkdir(exist_ok=True)
+  writer=cv2.VideoWriter(str(OUT/'simulation-recording.mp4'),cv2.VideoWriter_fourcc(*'mp4v'),25.,(1920,1080))
+  assert writer.isOpened()
+  for label in ('first_person','third_person','online_map','lidar_points'):
+   streams[label]=cv2.VideoWriter(str(OUT/(label+'.mp4')),cv2.VideoWriter_fourcc(*'mp4v'),25.,(960,540))
+  (OUT/'sensor_frames').mkdir(exist_ok=True)
  names=robot.dof_names;k=Kinematics(ASSETS/'generated/g2_crs_omnipicker.urdf');pose=json.loads((OUT/'pose.json').read_text())
  q=np.array([pose.get(k.by_name[n]['mimic']['joint'],0)*float(k.by_name[n]['mimic'].get('multiplier',1))+float(k.by_name[n]['mimic'].get('offset',0)) if k.by_name[n]['mimic'] else pose.get(n,0) for n in names]);robot.set_joint_positions(q);robot.set_joint_velocities(np.zeros(len(names)))
  wheels=[i for i,n in enumerate(names) if 'wheel' in n and n.endswith('joint2')];steers=[i for i,n in enumerate(names) if 'wheel' in n and n.endswith('joint1')];active=[i for i,n in enumerate(names) if not k.by_name[n]['mimic'] and i not in wheels]
@@ -170,11 +172,11 @@ try:
    settled=settled+1 if distance<=.5 and speed<.03 and angular<.05 and now>2 else 0
    if settled>=10:result['success']=True;reason='goal_reached_and_stopped';break
    if now-last_progress>80:reason='no_measured_progress_80s';break
-  if capture and os.environ.get('G2_RECORD','0')=='1':
+  if capture and recording:
    update_cameras(pos,yaw);lampop.Set(tuple(pos+np.array([0,0,2.2])))
   world.step(render=False)
-  if capture and os.environ.get('G2_RECORD','0')=='1':world.render()
-  if capture and os.environ.get('G2_RECORD','0')=='1':
+  if capture and recording:world.render()
+  if capture and recording:
    panels=[]
    for cam in cameras:
     rgba=cam.camera.get_rgba();im=np.zeros((540,960,3),np.uint8) if rgba is None or not rgba.size else cv2.cvtColor(rgba[:,:,:3].astype(np.uint8),cv2.COLOR_RGB2BGR);im=cv2.resize(im,(960,540));im=cv2.LUT(im,np.array([min(255,int((i/255.)**.67*255+7)) for i in range(256)],np.uint8));panels.append(im)
@@ -201,15 +203,15 @@ try:
  result.update(physics_elapsed_seconds=world.current_time-physics_start,reason=reason,final_distance_m=distance,simulation_seconds=step/120,wall_seconds=time.time()-t0,final_speed_m_s=speed,final_angular_speed_rad_s=angular,maximum_tilt_deg=max([tilt]+[x['tilt_deg'] for x in samples]),scan_count=layers.scan_count,observed_cells=int(layers.observed.sum()),actual_path_length_m=sum(np.linalg.norm(np.array(b['position'][:2])-a['position'][:2]) for a,b in zip(samples,samples[1:])))
  result['robot_environment_contact_events']=len(contacts)
  result['protocol']={'goal_tolerance_m':.5,'capture_radius_m':.48,'stopped_linear_m_s':.03,'stopped_angular_rad_s':.05,'hold_seconds':1.,'new_sensor_configuration':True,'ground_truth_scene_prior':False,'maximum_steer_effort_nm':15.,'maximum_wheel_effort_nm':8.}
- (OUT/'source-hashes.json').write_text(json.dumps({n:hashlib.sha256(Path(__file__).with_name(n).read_bytes()).hexdigest() for n in ('run_g2_holonomic.py','g2_holonomic_navigation.py','g2_pose_planning.py','g2_online_map.py','g2_standby_pose.py','standby_preparation_config.json','restore_g2_visuals.py','g2_preview_materials.py','g2_start_recovery.py','g2_voronoi_guidance.py')},indent=2))
  (OUT/'voronoi-guidance.json').write_text(json.dumps(getattr(pose_planner,'guidance_records',[]),indent=2))
  (OUT/'self-contacts.json').write_text(json.dumps(self_contacts,indent=2))
  (OUT/'contacts.json').write_text(json.dumps(contacts,indent=2))
  layers.save(OUT/'maps')
+ (OUT/'source-hashes.json').write_text(json.dumps({n:hashlib.sha256(Path(__file__).with_name(n).read_bytes()).hexdigest() for n in ('run_g2_holonomic.py','g2_holonomic_navigation.py','g2_pose_planning.py','g2_online_map.py','g2_standby_pose.py','standby_preparation_config.json','restore_g2_visuals.py','g2_preview_materials.py','g2_start_recovery.py','g2_voronoi_guidance.py')},indent=2))
 except Exception:
  result['error']=traceback.format_exc();print(result['error'],flush=True)
 finally:
  if writer is not None:writer.release()
  for stream in streams.values():stream.release()
- result['video_frames']=video_frames;result['video_role']='new recorded rerun, not the original unrecorded trial'
+ result['video_frames']=video_frames;result['video_role']='recorded run' if video_frames else 'no video'
  (OUT/'trajectory.json').write_text(json.dumps(samples,indent=2));(OUT/'events.json').write_text(json.dumps(events,indent=2));(OUT/'result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2),flush=True);app.close()

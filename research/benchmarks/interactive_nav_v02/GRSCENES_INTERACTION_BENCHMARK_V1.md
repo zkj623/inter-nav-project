@@ -1,24 +1,17 @@
-from pathlib import Path
-p=Path('/data20t/embodied/zkj/inter-nav-benchmark-s120-20261210/research/benchmarks/interactive_nav_v02/GRSCENES_INTERACTION_BENCHMARK_V1.md')
-p.write_text('''# GRScenes Interaction Benchmark v1
+# GRScenes Interaction Benchmark v1
 
-This branch contains the Genie02 endpoint-repair implementation and its validation artifacts.
+[在 v1 上运行 Genie02 纯导航](g2_navigation/RUN_V1.md) · [启动脚本](g2_navigation/run_v1.py)
 
-## Release runtime
+## 多物体运行包
 
-The assembled multi-object 1.20x runtime is available on the server at
+服务器目录为 `/data20t/embodied/zkj/grscenes-benchmark-multiobject-s120-genie2-free-release-20261220`。包含 10 个场景、100 个任务和 `index.html`、`FINAL_VALIDATION.json` 等文件。每个场景的 T09、T10 可用于纯导航，其余 80 个交互任务需要额外的交互策略。
 
-`/data20t/embodied/zkj/grscenes-benchmark-multiobject-s120-genie2-free-release-20261220`
+- 静态环境等比放大至 1.20 倍，Genie02 与可交互物体保持原尺寸。
+- S02 和 S07 采用分散后的障碍物布局。S07-T02、T03、T04、T06 调整过起点或终点。
+- 起点朝向参考通道的空闲方向，终点按局部停车空间筛选。导航器运行时不使用参考路线。
 
-It contains 10 scenes, 100 tasks, `manifest.json`, `protocol.json`, `index.html`, and `FINAL_VALIDATION.json`.
+## 验证范围
 
-## Scope
+运行包中的 `FINAL_VALIDATION.json` 记录端点验证情况。S07-T04 最后一次调整后的起点已做静态净空检查，该文件未提供新起点的完整 PhysX 复测结果。端点验证与端到端导航成功率分开统计。
 
-- Static environments use 1.20x scale.
-- Genie02 and interactive objects retain 1:1 geometry.
-- S02 and S07 use the dispersed obstacle layout.
-- S07-T02, S07-T03, S07-T04, and S07-T06 use repaired endpoints.
-- Starts are oriented along the free reference corridor.
-
-The final S07-T04 relocation has static clearance screening. Its last PhysX rerun was held by the server-wide shared PhysX cache session limit, which is recorded in `FINAL_VALIDATION.json`.
-''',encoding='utf-8')
+离线评估使用[重新冻结的 v1 清单](g2_navigation/v1-evaluation-manifest.json)。运行包自带清单的场景标识和数据划分差异见[运行说明第 5 节](g2_navigation/RUN_V1.md)。

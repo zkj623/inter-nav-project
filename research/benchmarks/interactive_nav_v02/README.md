@@ -1,5 +1,7 @@
 # GRScenes × Genie2 fixed-layout benchmark v0.2 — floor support and route length revision
 
+> **GRScenes v1** · [多物体运行包与验证范围](GRSCENES_INTERACTION_BENCHMARK_V1.md) · [用 Genie02 运行纯导航](g2_navigation/RUN_V1.md)。下文保留 v0.2 和早期端点版本的记录。
+
 ## Physically validated 1.20x endpoint revision (2026-12-16)
 
 The multi-object revision relocates 41 endpoints in 31 tasks. All 100 tasks passed the three local endpoint checks (300/300); scenes, objects and evaluation rasters are unchanged. Full navigation/manipulation remains unvalidated. Use the separate validated runtime documented in [GENIE2_ENDPOINT_REPAIR.md](GENIE2_ENDPOINT_REPAIR.md); the older frozen runtimes remain intact.

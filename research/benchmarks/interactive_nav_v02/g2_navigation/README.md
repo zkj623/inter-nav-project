@@ -1,6 +1,8 @@
 # Genie2 navigation with RSI Voronoi guidance
 
-This directory implements observed-only, noninteractive navigation for Genie2 CRS/Omnipicker. Its default posture is the exact `standby_joint_positions_rad` field in `genie2-rsi:research/rsi/g2_sim/standby_preparation_config.json`, bundled here with source commit and SHA-256 provenance. The adapter targets the minimum-5m GRScenes benchmark. Latest Voronoi-guided original-start retests cover **S01-T10**, **S03-T09**, and **S07-T10**. See the current validation summary for the checks actually completed with this posture.
+> **Running on GRScenes v1** — See [Genie02 纯导航运行说明](RUN_V1.md) for the launcher, dependencies, and v1 trials. The three retests and validation summaries below predate the v1 release.
+
+This directory implements observed-only, noninteractive navigation for Genie2 CRS/Omnipicker. Its default posture is the exact `standby_joint_positions_rad` field in `genie2-rsi:research/rsi/g2_sim/standby_preparation_config.json`, bundled here with source commit and SHA-256 provenance. The adapter targets the minimum-5m GRScenes benchmark. Pre-v1 Voronoi-guided original-start retests cover **S01-T10**, **S03-T09**, and **S07-T10**. See the historical validation summary for the checks actually completed with this posture.
 
 ## Current route architecture
 
@@ -17,7 +19,7 @@ PYTHONPATH="$G2_ACCEPT_ROOT" python check_forward_planning.py
 PYTHONPATH="$G2_ACCEPT_ROOT" python check_voronoi_guidance.py
 ```
 
-The three complete task retests use unchanged task/scene/robot/posture inputs. Navigation success is goal arrival plus stopped confirmation; contact checks remain diagnostics. `clearance-comparison.json` compares both trajectories on their common observed occupied-grid union, using the actual robot collision-part XY projection. These 5 cm grid proxy statistics are not a true 3D clearance guarantee; interior distance-weighted statistics exclude the first 0.35 m traveled and approach within 0.75 m of the goal. Fixed tight start/end poses are retained. This is a three-task pure-navigation check, not a full 100-task or manipulation validation.
+The three pre-v1 task retests use unchanged task/scene/robot/posture inputs. Navigation success is goal arrival plus stopped confirmation; contact checks remain diagnostics. `clearance-comparison.json` compares both trajectories on their common observed occupied-grid union, using the actual robot collision-part XY projection. These 5 cm grid proxy statistics are not a true 3D clearance guarantee; interior distance-weighted statistics exclude the first 0.35 m traveled and approach within 0.75 m of the goal. Fixed tight start/end poses are retained. This is a three-task pure-navigation check, not a full 100-task or manipulation validation.
 
 Runtime clearance logging requires Shapely 2.x (`python -m pip install 'shapely>=2,<3'` in the Isaac Python environment). Original external assets and reproduction inputs remain as documented below.
 
@@ -51,7 +53,7 @@ Runtime clearance logging requires Shapely 2.x (`python -m pip install 'shapely>
 | `audit_forward_motion.py` | Measure actual displacement relative to measured body yaw, distinguishing forward, lateral and reverse movement. |
 | `check_forward_planning.py` | Behavior checks for open-room forward travel, necessary lateral passage, small heading errors, and checked in-place turns. |
 
-## Run
+## Manual run for the earlier benchmark
 
 Use the existing Isaac Sim 4.2 environment and an accessible `rsi-nav-v1` checkout. This experiment is an adapter to those assets, not an independent installer. Set paths to the directories on the machine running the test:
 
