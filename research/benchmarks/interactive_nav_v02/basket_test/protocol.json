@@ -1,0 +1,40 @@
+{
+  "name": "grscenes-interaction-benchmark-v1-test",
+  "runtime": "/data20t/embodied/zkj/grscenes-benchmark-v1-test-basket-woven-20261221/runtime",
+  "manifest": "/data20t/embodied/zkj/grscenes-benchmark-v1-test-basket-woven-20261221/runtime/manifest.json",
+  "manifest_sha256": "8057baa255d4c402f7bc369367941082a0404a67a79e3049216184cc5f09fc4f",
+  "evaluator_source": "/data20t/embodied/zkj/priority-rsi-feedback-20261207/harness/evaluation/evaluator.py",
+  "evaluator_sha256": "db5b2caa48eb3f09c438aac56170eba516cd82444730efe99b45487ad9c9e9d5",
+  "evaluator_validate_manifest_passed": true,
+  "environment_xyz_scale": 1.2,
+  "objects_geometry_scale": 1.0,
+  "robot_geometry_scale": 1.0,
+  "resolution_m": 0.03,
+  "scene_count": 10,
+  "task_count": 100,
+  "interaction_required": 80,
+  "no_interaction_optimal": 20,
+  "minimum_relocation_histogram": {
+    "2": 10,
+    "1": 68,
+    "0": 20,
+    "3": 2
+  },
+  "class_preserved": true,
+  "passive_settling_passed": true,
+  "robot_rollout_validated": false,
+  "scope": "single rigid basket, framework debugging only; no in-scene grasp or transport claim",
+  "evaluation": {
+    "goal_tolerance_m": 0.5,
+    "capture_radius_m": 0.48,
+    "stopped_linear_m_s": 0.03,
+    "stopped_angular_rad_s": 0.05,
+    "quiet_samples": 10,
+    "control_period_s": 0.1,
+    "quiet_start_after_s": 2.0,
+    "max_sample_gap_s": 0.10001,
+    "start_position_tolerance_m": 0.02,
+    "end_time_tolerance_s": 0.11001,
+    "success_reason": "goal_reached_and_stopped"
+  }
+}

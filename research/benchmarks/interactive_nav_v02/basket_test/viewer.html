@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GRScenes v1-test · 编织篮交互测试</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f4ef;color:#162f36;font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif}
+main,header>div{max-width:1280px;margin:auto;padding:22px 4%}header{background:#10313b;color:#f8faf5;border-bottom:4px solid #73ceb9}
+small{letter-spacing:1.6px;color:#95e6cf;font-weight:650}h1{font-size:clamp(24px,3vw,34px);margin:5px 0}h2{margin:0 0 10px;font-size:18px}
+nav{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px}button,select{border:1px solid #cbd6d4;background:white;color:#193f45;border-radius:7px;padding:8px 12px;font:inherit;cursor:pointer}
+button{flex:1;font-weight:650}button[aria-pressed=true]{background:#135d59;color:white}article{display:grid;grid-template-columns:minmax(0,1fr) 325px;gap:16px}
+section{background:white;border:1px solid #dde3df;border-radius:13px;padding:18px;min-width:0}
+aside section+section{margin-top:14px}select{max-width:100%;width:100%;margin-bottom:10px}label{display:inline-block;margin:0 15px 8px 0}
+#map{width:100%;height:clamp(370px,61vh,760px);display:block;background:#f8f9f6;border-radius:7px}
+p{margin:9px 0;color:#516369}strong{color:#04675b}table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:8px 3px;border-bottom:1px solid #eee}footer{margin-top:17px;color:#52666c;font-size:14px}
+@media(max-width:850px){article{grid-template-columns:1fr}button{flex:1 0 16%}#map{height:48vh}}
+</style>
+<header><div><small>GRSCENES　/　V1-TEST　　GENIE02</small><h1>提手编织篮交互测试</h1>
+10 个住宅场景　·　30 个篮子　·　80 个交互任务　·　20 个纯导航任务</div></header>
+<main><nav id="scenes" aria-label="选择场景"></nav><article>
+<section><label><input id="park" type="checkbox">全部移开后</label><label><input id="region" type="checkbox">初始连通区域</label>
+<label><input id="route" type="checkbox" checked>参考路径</label>
+<svg id="map" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="任务俯视地图"></svg>
+<p><b style="color:#007766">▶ 起点与朝向</b>　<b style="color:#a33751">◎ 终点</b>　<b style="color:#ac5811">■ 篮子</b>　虚线框表示另一状态的位置</p>
+</section><aside><section><h2>任务选择</h2><select id="tasks" aria-label="任务"></select><div id="detail"></div></section>
+<section><h2>提手编织篮</h2>每个 1 kg，尺寸约 42 × 39 × 43 cm。<table><thead><tr><th>编号</th><th>当前坐标（米）</th><th>朝向</th></tr></thead><tbody id="objects"></tbody></table>
+<p id="note"></p></section></aside></article>
+<footer>栅格分辨率 3 cm，目标容差 0.5 m。交互任务参考路径按全部篮子移开后计算，纯导航按初始布局计算。最少搬移数仅针对指定的初始位与放置位组合。几何连通性、篮子静置与独立抓取测试均不能证明机器人能完成场景内搬运。</footer></main>
+<script>
+const data=__PAYLOAD__, el=id=>document.getElementById(id), xy=p=>p.slice(0,2).map(v=>v.toFixed(2)).join(', ');
+let s;
+function select(i){
+ s=data[i];
+ Array.from(el('scenes').children).forEach((b,j)=>b.setAttribute('aria-pressed',i===j));
+ el('tasks').innerHTML=s.tasks.map(t=>'<option>'+t.id+' · '+(t.class==='interaction_required'?'交互':'纯导航')+' · '+t.cleared_route_length_m.toFixed(2)+' m</option>').join('');
+ draw()
+}
+function draw(){
+ const t=s.tasks[el('tasks').selectedIndex],park=el('park').checked,w=s.map.width,h=s.map.height,r=s.map.resolution,
+ project=p=>[(p[0]-s.map.origin[0])/r+.5,h-.5-(p[1]-s.map.origin[1])/r],
+ map=el('map'),a=project(t.start_position_m),b=project(t.goal_position_m),ids=t.optimistic_relocation_subset.map(j=>s.objects[j].instance_id);
+ map.setAttribute('viewBox',[-23,-23,w+46,h+46].join(' '));
+ let svg='<image href="data:image/png;base64,'+(el('region').checked?s.regions:s.image)+'" width="'+w+'" height="'+h+'" transform="translate(0 '+h+') scale(1 -1)"/>';
+ if(el('route').checked)svg+='<polyline fill="none" points="'+t.reference_route_xy_m.map(project).join(' ')+'" stroke="#2168bd" stroke-width="3" stroke-linejoin="round"/>';
+ let rows='';
+ for(const o of s.objects){
+  const p=park?o.parking_position_m:o.position_m,other=park?o.position_m:o.parking_position_m;
+  rows+='<tr><td>'+o.instance_id+'</td><td>'+xy(p)+'</td><td>'+o.yaw_deg+'°</td></tr>';
+  for(const [pos,ghost] of [[other,true],[p,false]]){
+   const [x,y]=project(pos);
+   svg+='<rect x="-7" y="-6.6" rx="4" width="14" height="13.2" transform="translate('+x+' '+y+') rotate('+(-o.yaw_deg)+')" stroke="#87430b" stroke-width="1.5" '+(ghost?'fill="none" stroke-dasharray="3 2"':'fill="#f2a640"')+'/>';
+   if(!ghost)svg+='<text x="'+x+'" y="'+(y-11)+'" font-size="12" font-weight="bold" fill="#713400" stroke="white" stroke-width="3" paint-order="stroke" text-anchor="middle">'+o.instance_id+'</text>';
+  }
+ }
+ svg+='<path d="M11 0 L-7 -7 -4 0 -7 7 Z" fill="#007766" stroke="white" stroke-width="1.5" transform="translate('+a+') rotate('+(-t.start_yaw_rad*180/Math.PI)+')"/>';
+ svg+='<circle cx="'+b[0]+'" cy="'+b[1]+'" r="7" fill="white" stroke="#ad274e" stroke-width="3"/><circle cx="'+b[0]+'" cy="'+b[1]+'" r="3" fill="#ad274e"/>';
+ map.innerHTML=svg;el('objects').innerHTML=rows;
+ el('detail').innerHTML='<strong>最少搬移 '+ids.length+' 个</strong>　'+(ids.length?ids.join('、'):'可直接导航')+'<p>起点　'+xy(t.start_position_m)+' m<br>终点　'+xy(t.goal_position_m)+' m<br>参考长度　'+t.cleared_route_length_m.toFixed(2)+' m</p>'+(t.id==='S06-T04'?'相对 v1 起点后移 0.21 m。':'');
+ el('note').textContent='当前显示'+(park?'全部移开后的位置。':'初始位置。')+'橙色图形为外形示意。';
+}
+data.forEach((d,i)=>{const b=document.createElement('button');b.textContent=d.id;b.onclick=()=>select(i);el('scenes').append(b)});
+for(const id of ['park','region','route','tasks'])el(id).onchange=draw;
+select(0)
+</script></html>

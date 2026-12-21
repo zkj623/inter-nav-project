@@ -1,5 +1,7 @@
 # Genie2 navigation with RSI Voronoi guidance
 
+> **GRScenes v1-test · Genie02 编织篮测试版**　[使用说明与联调示例](../BASKET_V1_TEST.md) · [任务清单](../basket_test/tasks.csv) · [离线地图，下载后打开](../basket_test/index.html)。本分支使用单一篮子模型。下文保留早期版本文档。
+
 This directory implements observed-only, noninteractive navigation for Genie2 CRS/Omnipicker. Its default posture is the exact `standby_joint_positions_rad` field in `genie2-rsi:research/rsi/g2_sim/standby_preparation_config.json`, bundled here with source commit and SHA-256 provenance. The adapter targets the minimum-5m GRScenes benchmark. Latest Voronoi-guided original-start retests cover **S01-T10**, **S03-T09**, and **S07-T10**. See the current validation summary for the checks actually completed with this posture.
 
 ## Current route architecture

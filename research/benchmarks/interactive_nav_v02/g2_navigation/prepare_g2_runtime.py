@@ -2,7 +2,7 @@ import sys,json,hashlib,os
 from pathlib import Path
 import numpy as np
 from isaacsim import SimulationApp
-app=SimulationApp({'headless':True,'active_gpu':int(os.environ.get('G2_GPU','6')),'physics_gpu':int(os.environ.get('G2_GPU','6')),'multi_gpu':False})
+app=SimulationApp({'headless':True,'active_gpu':int(os.environ.get('G2_GPU','0')),'physics_gpu':int(os.environ.get('G2_GPU','0')),'multi_gpu':False})
 from pxr import Usd,UsdGeom,UsdPhysics,PhysxSchema,Gf
 ROOT=Path(os.environ['G2_MODEL_ROOT']);sys.path.insert(0,str(ROOT))
 from g2_kinematics import Kinematics,transform

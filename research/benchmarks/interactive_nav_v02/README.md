@@ -1,5 +1,7 @@
 # GRScenes × Genie2 fixed-layout benchmark v0.2 — floor support and route length revision
 
+> **GRScenes v1-test · Genie02 编织篮测试版**　[使用说明与联调示例](BASKET_V1_TEST.md) · [任务清单](basket_test/tasks.csv) · [离线地图，下载后打开](basket_test/index.html)。本分支使用单一篮子模型。下文保留早期版本文档。
+
 ## Physically validated 1.20x endpoint revision (2026-12-16)
 
 The multi-object revision relocates 41 endpoints in 31 tasks. All 100 tasks passed the three local endpoint checks (300/300); scenes, objects and evaluation rasters are unchanged. Full navigation/manipulation remains unvalidated. Use the separate validated runtime documented in [GENIE2_ENDPOINT_REPAIR.md](GENIE2_ENDPOINT_REPAIR.md); the older frozen runtimes remain intact.

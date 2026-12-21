@@ -1,5 +1,7 @@
 # inter-nav-project
 
+> **GRScenes v1-test · Genie02 编织篮测试版**　[使用说明与联调示例](research/benchmarks/interactive_nav_v02/BASKET_V1_TEST.md) · [任务清单](research/benchmarks/interactive_nav_v02/basket_test/tasks.csv) · [离线地图，下载后打开](research/benchmarks/interactive_nav_v02/basket_test/index.html)。本分支使用单一篮子模型。下文保留早期版本文档。
+
 Go2 open-vocabulary semantic exploration on an unknown occupancy map. This
 repository is a self-contained slice of the InternUtopia / GRUtopia stack:
 Isaac Sim runtime, Unitree Go2 locomotion, RGB-D/LiDAR mapping, and semantic
