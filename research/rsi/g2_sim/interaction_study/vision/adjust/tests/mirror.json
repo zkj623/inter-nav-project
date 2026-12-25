@@ -1,0 +1,102 @@
+{
+  "simulation_only": true,
+  "frozen_utc": "2026-12-24T21:16:05.631479+00:00",
+  "scope": "Counterbalanced evaluation. Same four rooms, reverse both displacement signs. No further parameter selection or training. Development scores separate.",
+  "endpoints": [
+    "strict",
+    "passed",
+    "terminal"
+  ],
+  "primary": "strict",
+  "reports": "First scorable per room and method, plus every interruption.",
+  "controls": "All controller sources, preprocessing, scoring, assets, and parameters identical to the indicated parent. Only experiment keys and the initial xy placement differ.",
+  "lanes": {
+    "A": [
+      [
+        "mirror_lead",
+        "S01-T08"
+      ],
+      [
+        "mirror_track",
+        "S01-T08"
+      ],
+      [
+        "mirror_track",
+        "S03-T06"
+      ],
+      [
+        "mirror_lead",
+        "S03-T06"
+      ]
+    ],
+    "B": [
+      [
+        "mirror_track",
+        "S04-T07"
+      ],
+      [
+        "mirror_lead",
+        "S04-T07"
+      ],
+      [
+        "mirror_lead",
+        "S05-T03"
+      ],
+      [
+        "mirror_track",
+        "S05-T03"
+      ]
+    ]
+  },
+  "queue": "8d353dfd069fb15a8d1e4fccbc4686087287e21eff4c1a20ee612d3bf1495402",
+  "original": "e0031302ec8084fd7f8a003d928fc65d4d579284230d68098f2b65b43b0418e1",
+  "tracking": "0dd31796bc9efe06599f68dc8ed764d133cb980ae62fa755c3e180b10949aae9",
+  "modes": {
+    "mirror_lead": {
+      "hash": "7d77447e54869eb8bc179e2718810a2e1e86aaffb3a640e6ac7191a67cf0ac36",
+      "offsets_mm": {
+        "S01-T08": [
+          -45,
+          15
+        ],
+        "S03-T06": [
+          45,
+          15
+        ],
+        "S04-T07": [
+          -45,
+          -15
+        ],
+        "S05-T03": [
+          45,
+          -15
+        ]
+      },
+      "parent": "reach_lead",
+      "parent_hash": "cb64589d09db42e79454fc9463929cf822253c5e54136f5dc598bf7ec589e0b8"
+    },
+    "mirror_track": {
+      "hash": "25fb6f4c9303a69595f6f2f14c4a29a66c556a882b925804d5fd27c887e5d03e",
+      "offsets_mm": {
+        "S01-T08": [
+          -45,
+          15
+        ],
+        "S03-T06": [
+          45,
+          15
+        ],
+        "S04-T07": [
+          -45,
+          -15
+        ],
+        "S05-T03": [
+          45,
+          -15
+        ]
+      },
+      "parent": "track_correct",
+      "parent_hash": "e833146fa0c1ede7f856c89c301f0fe6724190dac53549e1bf37bbe6801db84e"
+    }
+  }
+}

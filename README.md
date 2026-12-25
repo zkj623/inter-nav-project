@@ -1,5 +1,7 @@
 # inter-nav-project
 
+> **Genie02 抓取前对位与视觉闭环**　[本轮实验汇总与离线核验](research/rsi/g2_sim/interaction_study/README.md) · [GRPO](research/rsi/g2_sim/interaction_study/alignment/README.md) · [跨场景 ACT](research/rsi/g2_sim/interaction_study/vision/README.md) · [双腕及间距消融](research/rsi/g2_sim/interaction_study/wrist/README.md)
+
 > **Phase 2 · Genie02 上层任务规划**　[代码与快速核验](research/rsi/g2_sim/task_planning/README.md) · [实验结果及失败记录](research/rsi/g2_sim/task_planning/RESULTS.md) · [复现步骤](research/rsi/g2_sim/task_planning/REPRODUCE.md)
 >
 > 本分支将多视角观测转换为局部物体实例，搜索移动对象、放置位置和离场路线，并检查双臂展开空间。七间房的 56 个交互任务中，50 个候选通过放置误差复核。物理执行单独统计，五次自定义搬篮中有一次在放宽躯干力矩后完成全流程。

@@ -1,0 +1,33 @@
+{
+  "name": "memory",
+  "server": "env/serve_memory.py",
+  "files": {
+    "env/serve_memory.py": "c839c9ed5590ce9a8911061aeccc4671bdea3df12b66b46ae2a6a6e97e35b6e8",
+    "scripts/run_episode.py": "56ce18293f241d7004f6c90af35de56bcef1147c94b0e903d0d1c3894ffc57ab",
+    "scripts/score_pinned.py": "8f4cbec221cc433dfda836df2194d159a182847c574b64039a4b9b47c1d9eeb9",
+    "models/memory.json": "3c215626d0b0f92eb62152e2cc5159b3396e2968031495112ecefacc744315d8",
+    "scripts/vis.py": "58176299b68f3903880915afe834043e4f099b0ddcbd6689f50121b2ec1a4397",
+    "scripts/vcommon.py": "d0b46e18df370caa3a6f239b142b254caaba36e1bb4d610fc176e22a8bf2b490",
+    "models/memory/encoder.pt": "2b0acc2857a0616a1f126b6b01b6d2c4877003b8fc8a5b6dc94e4b74709213c3",
+    "models/seg01/seg3200.pt": "33af2ff699a162cdb681b3da827400b0ef16b449a9236104ac28d7f6bdb3a12b",
+    "scripts/canonical.py": "b3fa96b2e870900f24ad85c23db85afad9a85e993ca5521df25ebc32010c6762",
+    "scripts/memory.py": "c91df7e9ba335bb64492617ca3de49fffd3eaad71c7d1174f333d82b97a3c904",
+    "scripts/policy_memory.py": "e5e16eabbfa26f275ed5016585efa84592a5ec2bed722e37dd2dd9379ee2383d"
+  },
+  "runner": "e01f93d0c7412e6f9ad7b86b57741ab5e717182131450956126f5961562c863a",
+  "params": {
+    "variant": "recurrent",
+    "kind": "memory",
+    "base": "642a32b9a33655580570c0e4d7c3b0cb92452db32b8aab6c29eb28f712a12e04",
+    "adapter": "models/memory/encoder.pt",
+    "segmenter": "models/seg01/seg3200.pt",
+    "dependencies": [
+      "models/memory/encoder.pt",
+      "models/seg01/seg3200.pt",
+      "scripts/canonical.py",
+      "scripts/memory.py",
+      "scripts/policy_memory.py"
+    ]
+  },
+  "checkpoint": "642a32b9a33655580570c0e4d7c3b0cb92452db32b8aab6c29eb28f712a12e04"
+}

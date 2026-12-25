@@ -1,0 +1,103 @@
+{
+  "queue": "d9a012fb1be5d0097ee5f0a95a1be6ddf1ae2afed040460aaf0e4cd660bb81d0",
+  "time": "2026-12-25T02:33:24.578448+00:00",
+  "order": {
+    "a": [
+      [
+        "S01-T08",
+        "r"
+      ],
+      [
+        "S01-T08",
+        "f"
+      ],
+      [
+        "S03-T06",
+        "f"
+      ],
+      [
+        "S03-T06",
+        "r"
+      ]
+    ],
+    "b": [
+      [
+        "S04-T07",
+        "f"
+      ],
+      [
+        "S04-T07",
+        "r"
+      ],
+      [
+        "S05-T03",
+        "r"
+      ],
+      [
+        "S05-T03",
+        "f"
+      ]
+    ]
+  },
+  "offsets_mm": {
+    "f": {
+      "S01-T08": [
+        45,
+        -15
+      ],
+      "S03-T06": [
+        -45,
+        -15
+      ],
+      "S04-T07": [
+        45,
+        15
+      ],
+      "S05-T03": [
+        -45,
+        15
+      ]
+    },
+    "r": {
+      "S01-T08": [
+        -45,
+        15
+      ],
+      "S03-T06": [
+        45,
+        15
+      ],
+      "S04-T07": [
+        -45,
+        -15
+      ],
+      "S05-T03": [
+        45,
+        -15
+      ]
+    }
+  },
+  "plan": {
+    "f": {
+      "S01-T08": "6f8fc80f263c3c99a60a613d0f41554f367edc3f97915c433b482c3e98b41944",
+      "S03-T06": "bbc45a45b01cd568e94cf0ab7c8726414d663623d7c8ccf9256542a511d954d2",
+      "S04-T07": "62e632e418523772a46bdd76cc172b0a369ff23fccc9ef4736760abbde7709d9",
+      "S05-T03": "a8a6c0cb10eccfa2262ea5058fcfc8347d7e24b333ffa059d01b90c4743d7b53"
+    },
+    "r": {
+      "S01-T08": "93e14810f9437e6b6c2abdca978ae1b32d19d3dbffa4ed5b0d016b6b0bf440e1",
+      "S03-T06": "bb282a2f26156c1b29696c079c54867a4ff4f30109b0890f4674137544c69681",
+      "S04-T07": "a8b06af7c52bab764bbacbd45f0473d98f93aa3f9430dc231c3a8461b3732e85",
+      "S05-T03": "67e738aa8c76e6013234266b50377a708bc7f93463c5c111b3098f07a2f14d3b"
+    }
+  },
+  "simulation_only": true,
+  "cadence": 10,
+  "base": "642a32b9a33655580570c0e4d7c3b0cb92452db32b8aab6c29eb28f712a12e04",
+  "runner": "e01f93d0c7412e6f9ad7b86b57741ab5e717182131450956126f5961562c863a",
+  "episode": "e3363b28c5a6d61c1fdd556503217028f7f086e972412bcd0cb84fc5fec99b46",
+  "scoring": "8f4cbec221cc433dfda836df2194d159a182847c574b64039a4b9b47c1d9eeb9",
+  "primary": "strict = full success with additional four-finger force hold. Secondary full and terminal recorded separately.",
+  "intent": "Same room, plan, grade, joint limits, shift and cameras as previous reference. First scorable trial for each configuration in each layout. Only simulation.",
+  "inputs": "Current triple RGB 224x224, current measured qpos16, asset class, fixed calibration and own numeric memory only."
+}

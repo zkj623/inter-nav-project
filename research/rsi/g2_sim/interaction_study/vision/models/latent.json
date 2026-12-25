@@ -1,0 +1,13 @@
+{
+  "kind": "latent",
+  "variant": "canonical",
+  "base": "642a32b9a33655580570c0e4d7c3b0cb92452db32b8aab6c29eb28f712a12e04",
+  "adapter": "models/latent/encoder.pt",
+  "segmenter": "models/seg01/seg3200.pt",
+  "dependencies": [
+    "models/latent/encoder.pt",
+    "models/seg01/seg3200.pt",
+    "scripts/canonical.py",
+    "scripts/policy_latent.py"
+  ]
+}

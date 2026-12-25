@@ -1,0 +1,40 @@
+{
+  "name": "filter_first",
+  "server": "env/block_filter_first.py",
+  "files": {
+    "env/serve_filter.py": "7970b78d7f5edc6365adce5ea8f675bfe00a282e4a0f738d30ce711b09425af7",
+    "scripts/run_episode.py": "56ce18293f241d7004f6c90af35de56bcef1147c94b0e903d0d1c3894ffc57ab",
+    "scripts/score_pinned.py": "8f4cbec221cc433dfda836df2194d159a182847c574b64039a4b9b47c1d9eeb9",
+    "models/filter.json": "280a401b08782edefa25e0d53b0aa7519986cf55a6d8d4e5f0b70a58395e7918",
+    "scripts/vis.py": "58176299b68f3903880915afe834043e4f099b0ddcbd6689f50121b2ec1a4397",
+    "scripts/vcommon.py": "d0b46e18df370caa3a6f239b142b254caaba36e1bb4d610fc176e22a8bf2b490",
+    "models/observer/encoder.pt": "e3e0ea42e8817b7f8d3789f7e87b925ad629578e73802c91672f0cc308bab88b",
+    "models/seg01/seg3200.pt": "33af2ff699a162cdb681b3da827400b0ef16b449a9236104ac28d7f6bdb3a12b",
+    "scripts/canonical.py": "b3fa96b2e870900f24ad85c23db85afad9a85e993ca5521df25ebc32010c6762",
+    "scripts/filter_net.py": "ca3d61c5dfbf477f19ee9a90f806593089f2000c0228d591ebc6862a7d0e470d",
+    "scripts/policy_filter.py": "d1a8b397ffaf4920e29012dacb6aa5e6a35eb3eba1adf5369c916f42c51b5b91",
+    "env/block_filter_first.py": "b75df128d7dcd254338198b88c4877d4fd1f2bc282797661b634cdee1253db60"
+  },
+  "runner": "e01f93d0c7412e6f9ad7b86b57741ab5e717182131450956126f5961562c863a",
+  "params": {
+    "kind": "filter",
+    "variant": "canonical",
+    "base": "642a32b9a33655580570c0e4d7c3b0cb92452db32b8aab6c29eb28f712a12e04",
+    "adapter": "models/observer/encoder.pt",
+    "segmenter": "models/seg01/seg3200.pt",
+    "dependencies": [
+      "models/observer/encoder.pt",
+      "models/seg01/seg3200.pt",
+      "scripts/canonical.py",
+      "scripts/filter_net.py",
+      "scripts/policy_filter.py",
+      "scripts/serve.py"
+    ],
+    "state_likelihood": 2.75,
+    "image_likelihood": 45.0,
+    "states": 96,
+    "intervention": "first",
+    "parent": "filter"
+  },
+  "checkpoint": "642a32b9a33655580570c0e4d7c3b0cb92452db32b8aab6c29eb28f712a12e04"
+}

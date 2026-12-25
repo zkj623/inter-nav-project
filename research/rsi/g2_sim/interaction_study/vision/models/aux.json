@@ -1,0 +1,14 @@
+{
+  "variant": "joint",
+  "kind": "backbone",
+  "segmenter": "models/seg01/seg3200.pt",
+  "adapter": "models/aux/step06000.pt",
+  "base": "642a32b9a33655580570c0e4d7c3b0cb92452db32b8aab6c29eb28f712a12e04",
+  "dependencies": [
+    "scripts/policy_v1.py",
+    "models/aux/step06000.pt",
+    "models/seg01/seg3200.pt"
+  ],
+  "steps": 6000,
+  "aux": true
+}

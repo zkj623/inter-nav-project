@@ -1,0 +1,26 @@
+{
+  "name": "seg",
+  "server": "scripts/serve.py",
+  "files": {
+    "scripts/serve.py": "ee562de7ba633f720b778a7f4432413831f8cb6b2ea6aa591e3ac8421ee3805f",
+    "scripts/run_episode.py": "56ce18293f241d7004f6c90af35de56bcef1147c94b0e903d0d1c3894ffc57ab",
+    "scripts/score_pinned.py": "8f4cbec221cc433dfda836df2194d159a182847c574b64039a4b9b47c1d9eeb9",
+    "models/seg.json": "45e16939f9233a6b458753ac03a157f5c5a44855b98599f82feba02f90bb511b",
+    "scripts/vis.py": "58176299b68f3903880915afe834043e4f099b0ddcbd6689f50121b2ec1a4397",
+    "scripts/vcommon.py": "d0b46e18df370caa3a6f239b142b254caaba36e1bb4d610fc176e22a8bf2b490",
+    "scripts/policy_v1.py": "c9b8a69b51425ada46f7dd6277571671c7f1f48ac1a5bdf53aea2f47d38e4329",
+    "models/seg01/seg3200.pt": "33af2ff699a162cdb681b3da827400b0ef16b449a9236104ac28d7f6bdb3a12b"
+  },
+  "runner": "e01f93d0c7412e6f9ad7b86b57741ab5e717182131450956126f5961562c863a",
+  "params": {
+    "variant": "seg",
+    "kind": "unchanged",
+    "base": "642a32b9a33655580570c0e4d7c3b0cb92452db32b8aab6c29eb28f712a12e04",
+    "dependencies": [
+      "scripts/policy_v1.py",
+      "models/seg01/seg3200.pt"
+    ],
+    "segmenter": "models/seg01/seg3200.pt"
+  },
+  "checkpoint": "642a32b9a33655580570c0e4d7c3b0cb92452db32b8aab6c29eb28f712a12e04"
+}

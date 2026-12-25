@@ -1,0 +1,28 @@
+layout,mode,label,trials,passed,strict,terminal,calls,truncated,extra_points,nonhand,mean_peak_cm
+nominal,raw,原始 ACT-C,4,0,0,0,640,0,0,0,1.5534
+nominal,roi,局部窗口,4,0,0,0,640,0,0,0,1.5488
+nominal,seg,预测分割,4,0,0,0,640,0,0,0,1.7752
+nominal,dr,域随机化,4,0,0,0,640,0,0,0,0.3874
+nominal,joint,三项组合,4,0,0,0,640,0,0,0,0.4443
+nominal,aux,增加辅助域,4,0,0,0,640,0,0,0,0.3023
+nominal,feedback,交互微调,4,1,1,1,640,0,0,0,4.9189
+nominal,latent,低秩表征,4,0,0,0,640,0,0,0,0.2051
+nominal,memory,循环网络,4,0,0,0,595,1,0,0,0.4922
+nominal,filter,状态估计,4,3,3,3,640,0,0,0,14.672
+nominal,lead,标称 · 一步前瞻,4,4,4,4,640,0,0,0,19.6086
+nominal,lead_repeat,同权重复,4,4,4,4,640,0,0,0,19.5423
+nominal,lead_first,前瞻 · 冻结首帧,4,0,0,0,368,2,0,0,0.0001
+nominal,filter_first,状态估计 · 冻结,1,0,0,0,160,0,0,0,0.0002
+nominal,lead_proprio,标称 · 去视觉项,4,4,4,4,640,0,0,0,19.5136
+side,lead_shift,横移 · 一步前瞻,4,3,3,3,517,1,0,0,15.0464
+side,lead_proprio_shift,横移 · 去视觉项,4,2,2,2,399,2,0,0,10.4279
+xy,reach_proprio,二维 · 去视觉项,4,3,2,2,557,1,0,0,18.5339
+xy,reach_lead,二维 · 一步前瞻,4,3,2,2,568,1,0,0,18.7487
+xy,reach_correct,图像定位修正,4,0,0,0,501,2,0,0,8.8603
+nominal,reach_nominal,标称 · 定位修正,4,4,4,4,640,0,0,0,19.5725
+xy,flex_correct,自适应前瞻,4,2,1,1,613,1,0,0,14.3135
+nominal,flex_nominal,标称 · 自适应,4,4,4,4,640,0,0,0,19.7079
+xy,track_correct,关节偏差抑制,4,3,3,3,525,1,0,0,14.6513
+nominal,track_nominal,标称 · 偏差抑制,4,4,4,4,640,0,0,0,19.6974
+reverse,mirror_lead,反向 · 一步前瞻,4,3,1,1,526,1,0,0,14.8514
+reverse,mirror_track,反向 · 偏差抑制,4,1,1,1,314,3,0,0,5.9452

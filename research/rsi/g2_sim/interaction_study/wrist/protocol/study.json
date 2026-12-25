@@ -1,0 +1,72 @@
+{
+  "time": "2026-12-25T02:48:47.320346+00:00",
+  "cases": "23e83d231894159ee87fb515c64a90ff4e5ca9685896eb3a37e8f64bc6c8f17f",
+  "layout": "68da55cd771c139026a2f17eb65525053745f241b75881b6afe1ed5f7053e915",
+  "frozen": {
+    "base": {
+      "tag": "base",
+      "protocols": {
+        "base_f": "7c18b86177d31764d098ced426a53480dcf31fbae59ff79a58d7cd124ca7ee6f",
+        "base_r": "2f4bac1aa7c061c1b2a715121346da1d039a216e5e5a6a5a7c220cbd69841300"
+      },
+      "parent": "track_correct",
+      "frozen_utc": "2026-12-25T02:33:24.630395+00:00",
+      "layout": "68da55cd771c139026a2f17eb65525053745f241b75881b6afe1ed5f7053e915"
+    },
+    "servo": {
+      "tag": "servo",
+      "protocols": {
+        "servo_f": "31d8fde80e6e89576f4e75ea43fffe83e4a89fc776d522c6e14eea41ee9c228b",
+        "servo_r": "a7c8f2ad6b962a0c7b11e0a90248d908d1841b4ad28315a43f56176511885b4b"
+      },
+      "parent": "track_correct",
+      "frozen_utc": "2026-12-25T02:46:32.787377+00:00",
+      "layout": "68da55cd771c139026a2f17eb65525053745f241b75881b6afe1ed5f7053e915"
+    },
+    "prior": {
+      "tag": "prior",
+      "protocols": {
+        "prior_f": "aafc7a53c7985cdefe65723be4e6ce0aee266152b825e1eb61b34225dde5bd6e",
+        "prior_r": "bccb1514aa0d0f2ef114e205c13082f5d2d5f04e0afecf2f4bda58566fc48700"
+      },
+      "parent": "reach_lead",
+      "frozen_utc": "2026-12-25T02:33:24.675234+00:00",
+      "layout": "68da55cd771c139026a2f17eb65525053745f241b75881b6afe1ed5f7053e915"
+    },
+    "once": {
+      "tag": "once",
+      "protocols": {
+        "once_f": "24325a2c5f2d4ba160f8bf1209c578c310a5af6d9144283d3bd7c814b8ce3aec",
+        "once_r": "423c5e28584c2261d21560e725cf014796b530e530e8dd92efb213fb3308d80e"
+      },
+      "parent": "track_correct",
+      "frozen_utc": "2026-12-25T02:46:32.737855+00:00",
+      "layout": "68da55cd771c139026a2f17eb65525053745f241b75881b6afe1ed5f7053e915"
+    }
+  },
+  "already_started": [
+    "prior_f_s04t07_1",
+    "base_r_s01t08_1"
+  ],
+  "order": {
+    "a": [
+      "base",
+      "servo",
+      "prior",
+      "once"
+    ],
+    "b": [
+      "prior",
+      "once",
+      "base",
+      "servo"
+    ]
+  },
+  "primary": "servo vs base: strict paired success and count of left outer contact violations (untouched 2.500 mm bound)",
+  "secondary": "once vs base, servo vs once and comparisons to prior; full 80s, terminal, first bilateral center error, preclosure pose error, arm tracking and nonhand contacts",
+  "unit": "first scorable simulation per condition and layout; 4 rooms x two directions reused from previous development. No claim of independent 8-room validation.",
+  "exclusions": "GPU or startup failure with no control kept separately. Controller failure or physics interruption explicitly retained. Never replace a scorable failure.",
+  "inputs": "RGB triplet and measured qpos at each query. Servo can read only RGB wrists, estimated head anchor, current q and calibration. Contact and object state scoring only.",
+  "assumptions": "Fixed base, known upright basket type and approximate height, same camera intrinsics and yaw as reference, 20Hz targets from ACT blocks of 50, execute first 10.",
+  "no_room_training": true
+}

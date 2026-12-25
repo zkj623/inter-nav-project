@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Per-job mount namespace. Only the project (and GPU/devices) is writable.
+set -euo pipefail
+umask 027
+ulimit -c 0
+ROOT="$LAB"
+export ROOT
+cd "$ROOT"
+[[ "$ROOT" == @G2_DATA_PARENT@/* && "$(stat -c %d "$ROOT")" != "$(stat -c %d /)" ]] || { echo 'Data disk required'; exit 91; }
+[[ "$V" = "$ROOT/wrist-20261225" && "${VSLOT}" =~ ^[a-z0-9]+$ ]] || exit 92
+S="$V/state/$VSLOT"
+mkdir -p "$S"/{tmp,vartmp,cache,logs,config,home,torch,xdg_data,xdg_state,runtime,matplotlib,shader,cuda,optix,pycache,omnilogs}
+chmod 700 "$S/home" "$S/tmp" "$S/runtime"
+export HOME="$S/home" TMPDIR="$S/tmp" TMP="$S/tmp" TEMP="$S/tmp"
+export XDG_CACHE_HOME="$S/cache" XDG_CONFIG_HOME="$S/config" XDG_DATA_HOME="$S/xdg_data" XDG_STATE_HOME="$S/xdg_state" XDG_RUNTIME_DIR="$S/runtime"
+export TORCH_HOME="$S/torch" PYTHONDONTWRITEBYTECODE=1 CUDA_CACHE_PATH="$S/cuda" OPTIX_CACHE_PATH="$S/optix" MPLCONFIGDIR="$S/matplotlib" __GL_SHADER_DISK_CACHE_PATH="$S/shader" PIP_CACHE_DIR="$S/cache/pip" NUMBA_CACHE_DIR="$S/cache/numba"
+export PYTHONNOUSERSITE=1
+source env/setup.sh
+export TORCHINDUCTOR_CACHE_DIR="$S/torchinductor" PYTHONPYCACHEPREFIX="$S/pycache"
+mkdir -p "$TORCH_HOME/hub/checkpoints"
+if ! test -s "$TORCH_HOME/hub/checkpoints/resnet18-f37072fd.pth";then cp "$LAB/state/torch/hub/checkpoints/resnet18-f37072fd.pth" "$TORCH_HOME/hub/checkpoints/";fi
+OMNI="$INTERNAV_SHARE/envs/isaaclab/lib/python3.10/site-packages/omni"
+flags=(--ro-bind / / --dev-bind /dev /dev --proc /proc --bind "$V" "$V" --bind "$S/tmp" /tmp --bind "$S/vartmp" /var/tmp --bind "$S/home" @G2_LOGIN_HOME@ --chdir "$ROOT")
+if [[ -d "$OMNI/logs" ]]; then flags+=(--bind "$S/omnilogs" "$OMNI/logs"); fi
+if [[ -d "$OMNI/cache" ]]; then
+  slot="${CACHE_SLOT:-main}"
+  [[ "$slot" =~ ^[a-zA-Z0-9_-]+$ ]] || exit 92
+  mkdir -p "$S/omnicache/$slot"
+  flags+=(--bind "$S/omnicache/$slot" "$OMNI/cache")
+fi
+# PER_RUN: only our workspace is writable. Remap the trial output prefix inside this job.
+if [[ -n "${G2_JOB:-}" ]]; then
+  [[ "$G2_JOB" =~ ^[a-z0-9_]+$ && "$ROOT" == "$LAB" && -d "$V/runs/$G2_JOB/trials" ]]
+  [[ "$TR" == @TR@ ]]
+  flags+=(--bind "$V/runs/$G2_JOB/trials" "$TR/policy_trials" --ro-bind "$VISION_SERVER" "$X/act_policy_server.py")
+fi
+if [[ "${G2_PLACEMENT:-}" == custom ]];then
+  test -r "$V/runs/$G2_JOB/init/basket_woven.json"
+  flags+=(--ro-bind "$V/runs/$G2_JOB/init" "$TR/woven_xy90_20261217_v1/plans/xy17_w_002")
+fi
+exec bwrap "${flags[@]}" -- "$@"

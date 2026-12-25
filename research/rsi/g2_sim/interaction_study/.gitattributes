@@ -1,0 +1,10 @@
+# Pinned source digests must survive Windows checkouts.
+*.py text eol=lf
+*.sh text eol=lf
+*.in text eol=lf
+*.cpp text eol=lf
+*.json text eol=lf
+*.csv text eol=lf
+*.md text eol=lf
+wrist/protocol/*.csv -text !eol whitespace=cr-at-eol
+wrist/records/source_spacing.csv -text !eol whitespace=cr-at-eol

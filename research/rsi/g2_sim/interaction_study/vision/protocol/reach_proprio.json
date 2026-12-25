@@ -1,0 +1,41 @@
+{
+  "name": "reach_proprio",
+  "server": "env/serve_proprio.py",
+  "files": {
+    "env/serve_proprio.py": "a7469f005c9bd48994a65fd2f2c4d525f34f5fa5543874f886b402a69529fd9c",
+    "scripts/run_episode.py": "56ce18293f241d7004f6c90af35de56bcef1147c94b0e903d0d1c3894ffc57ab",
+    "scripts/score_pinned.py": "8f4cbec221cc433dfda836df2194d159a182847c574b64039a4b9b47c1d9eeb9",
+    "models/lead_proprio.json": "c8150c5cdab16e15c274b6f25b291daa0d91ecaf7539a169c7fb144537a4e4be",
+    "scripts/vis.py": "58176299b68f3903880915afe834043e4f099b0ddcbd6689f50121b2ec1a4397",
+    "scripts/vcommon.py": "d0b46e18df370caa3a6f239b142b254caaba36e1bb4d610fc176e22a8bf2b490",
+    "models/observer/encoder.pt": "e3e0ea42e8817b7f8d3789f7e87b925ad629578e73802c91672f0cc308bab88b",
+    "models/seg01/seg3200.pt": "33af2ff699a162cdb681b3da827400b0ef16b449a9236104ac28d7f6bdb3a12b",
+    "scripts/canonical.py": "b3fa96b2e870900f24ad85c23db85afad9a85e993ca5521df25ebc32010c6762",
+    "scripts/observer_proprio.py": "3558f26c59c47dbe7c2d9b279304ff668c680f7da55b8ec9d4731360aa772429",
+    "scripts/policy_proprio.py": "594722077254adbe872feb32f77805aa8658e54cdd92e1406ebe24682f0cbb5e"
+  },
+  "runner": "e01f93d0c7412e6f9ad7b86b57741ab5e717182131450956126f5961562c863a",
+  "params": {
+    "kind": "lead",
+    "variant": "canonical",
+    "base": "642a32b9a33655580570c0e4d7c3b0cb92452db32b8aab6c29eb28f712a12e04",
+    "adapter": "models/observer/encoder.pt",
+    "segmenter": "models/seg01/seg3200.pt",
+    "dependencies": [
+      "models/observer/encoder.pt",
+      "models/seg01/seg3200.pt",
+      "scripts/canonical.py",
+      "scripts/observer_proprio.py",
+      "scripts/policy_proprio.py"
+    ],
+    "parent": "lead_proprio",
+    "intervention": "no_visual_likelihood",
+    "forecast": 1,
+    "state_likelihood": 2.75,
+    "image_likelihood": 0.0,
+    "states": 96,
+    "probe": "pose_study",
+    "registration": false
+  },
+  "checkpoint": "642a32b9a33655580570c0e4d7c3b0cb92452db32b8aab6c29eb28f712a12e04"
+}

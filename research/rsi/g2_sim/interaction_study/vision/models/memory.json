@@ -1,0 +1,14 @@
+{
+  "variant": "recurrent",
+  "kind": "memory",
+  "base": "642a32b9a33655580570c0e4d7c3b0cb92452db32b8aab6c29eb28f712a12e04",
+  "adapter": "models/memory/encoder.pt",
+  "segmenter": "models/seg01/seg3200.pt",
+  "dependencies": [
+    "models/memory/encoder.pt",
+    "models/seg01/seg3200.pt",
+    "scripts/canonical.py",
+    "scripts/memory.py",
+    "scripts/policy_memory.py"
+  ]
+}

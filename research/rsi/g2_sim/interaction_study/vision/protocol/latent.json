@@ -1,0 +1,31 @@
+{
+  "name": "latent",
+  "server": "env/serve_latent.py",
+  "files": {
+    "env/serve_latent.py": "961275a9f381bd435e0038addc9d73cbe429340683718a73ebb360be08e8c17e",
+    "scripts/run_episode.py": "56ce18293f241d7004f6c90af35de56bcef1147c94b0e903d0d1c3894ffc57ab",
+    "scripts/score_pinned.py": "8f4cbec221cc433dfda836df2194d159a182847c574b64039a4b9b47c1d9eeb9",
+    "models/latent.json": "5c9e6ae22127fbf0b264a539b98b819455b6054ef73956f0d46b9b76ed5cbfe0",
+    "scripts/vis.py": "58176299b68f3903880915afe834043e4f099b0ddcbd6689f50121b2ec1a4397",
+    "scripts/vcommon.py": "d0b46e18df370caa3a6f239b142b254caaba36e1bb4d610fc176e22a8bf2b490",
+    "models/latent/encoder.pt": "8c827f5361ebe074f4b4ce6c95c4e6f8071a9c898dbe49e3b33dc5ba9f5dc57a",
+    "models/seg01/seg3200.pt": "33af2ff699a162cdb681b3da827400b0ef16b449a9236104ac28d7f6bdb3a12b",
+    "scripts/canonical.py": "b3fa96b2e870900f24ad85c23db85afad9a85e993ca5521df25ebc32010c6762",
+    "scripts/policy_latent.py": "16e0a8a945c199f64d870e567f5ed98b58b451950c859d4532c4d6b747338ce5"
+  },
+  "runner": "e01f93d0c7412e6f9ad7b86b57741ab5e717182131450956126f5961562c863a",
+  "params": {
+    "kind": "latent",
+    "variant": "canonical",
+    "base": "642a32b9a33655580570c0e4d7c3b0cb92452db32b8aab6c29eb28f712a12e04",
+    "adapter": "models/latent/encoder.pt",
+    "segmenter": "models/seg01/seg3200.pt",
+    "dependencies": [
+      "models/latent/encoder.pt",
+      "models/seg01/seg3200.pt",
+      "scripts/canonical.py",
+      "scripts/policy_latent.py"
+    ]
+  },
+  "checkpoint": "642a32b9a33655580570c0e4d7c3b0cb92452db32b8aab6c29eb28f712a12e04"
+}

@@ -1,0 +1,17 @@
+{
+  "kind": "filter",
+  "variant": "canonical",
+  "base": "642a32b9a33655580570c0e4d7c3b0cb92452db32b8aab6c29eb28f712a12e04",
+  "adapter": "models/observer/encoder.pt",
+  "segmenter": "models/seg01/seg3200.pt",
+  "dependencies": [
+    "models/observer/encoder.pt",
+    "models/seg01/seg3200.pt",
+    "scripts/canonical.py",
+    "scripts/filter_net.py",
+    "scripts/policy_filter.py"
+  ],
+  "state_likelihood": 2.75,
+  "image_likelihood": 45.0,
+  "states": 96
+}

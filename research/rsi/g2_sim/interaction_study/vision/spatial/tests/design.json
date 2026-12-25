@@ -1,0 +1,94 @@
+{
+  "purpose": "Evaluate whether RGB spatial registration changes the success of the same ACT model under paired object shifts.",
+  "primary": "reach_correct vs reach_lead at the exact same perturbed poses. One first scorable run per pair.",
+  "secondary": "reach_nominal vs original lead. reach_proprio on the shifted poses. No oracle pose at inference.",
+  "frozen_utc": "2026-12-24T16:40:14.165892+00:00",
+  "simulation_only": true,
+  "queue": "935cc76a30afe770d95170a674d32f1374dd63ffc8d33b15e8f6b8aeca51ce5b",
+  "modes": {
+    "reach_lead": {
+      "hash": "cb64589d09db42e79454fc9463929cf822253c5e54136f5dc598bf7ec589e0b8",
+      "offsets_mm": {
+        "S01-T08": [
+          45,
+          -15
+        ],
+        "S03-T06": [
+          -45,
+          -15
+        ],
+        "S04-T07": [
+          45,
+          15
+        ],
+        "S05-T03": [
+          -45,
+          15
+        ]
+      }
+    },
+    "reach_proprio": {
+      "hash": "2ee3d8c3e0828cedb5e610f38415f13441f58479d179aaaa174c5d89cd418886",
+      "offsets_mm": {
+        "S01-T08": [
+          45,
+          -15
+        ],
+        "S03-T06": [
+          -45,
+          -15
+        ],
+        "S04-T07": [
+          45,
+          15
+        ],
+        "S05-T03": [
+          -45,
+          15
+        ]
+      }
+    },
+    "reach_correct": {
+      "hash": "39eb8cdd93c166c33bcdf7b37016494d8b24d5b01301fa4172c9ede1972b9059",
+      "offsets_mm": {
+        "S01-T08": [
+          45,
+          -15
+        ],
+        "S03-T06": [
+          -45,
+          -15
+        ],
+        "S04-T07": [
+          45,
+          15
+        ],
+        "S05-T03": [
+          -45,
+          15
+        ]
+      }
+    },
+    "reach_nominal": {
+      "hash": "8512ee49f4724c606bedacc0fecff059d24ea49e7a9dbd3343c3365f31776dfe",
+      "offsets_mm": {
+        "S01-T08": [
+          0,
+          0
+        ],
+        "S03-T06": [
+          0,
+          0
+        ],
+        "S04-T07": [
+          0,
+          0
+        ],
+        "S05-T03": [
+          0,
+          0
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "name": "feedback",
+  "server": "env/serve_feedback.py",
+  "files": {
+    "env/serve_feedback.py": "ed5fee5a568520ee54edcdc2f61a160858e33df5a9c65c6f9ae270654f5ec5b4",
+    "scripts/run_episode.py": "56ce18293f241d7004f6c90af35de56bcef1147c94b0e903d0d1c3894ffc57ab",
+    "scripts/score_pinned.py": "8f4cbec221cc433dfda836df2194d159a182847c574b64039a4b9b47c1d9eeb9",
+    "models/feedback.json": "77da0ad357fe1d6614d55718be50816101e5bf71254fc9a9836e2e198e249091",
+    "scripts/vis.py": "58176299b68f3903880915afe834043e4f099b0ddcbd6689f50121b2ec1a4397",
+    "scripts/vcommon.py": "d0b46e18df370caa3a6f239b142b254caaba36e1bb4d610fc176e22a8bf2b490",
+    "scripts/policy_feedback.py": "1cb6647df24bbc73b146b595159a4048ae16609885ce25b46debfb3d3b486fbc",
+    "models/feedback/stage4500.pt": "dc85234b3aa581198c796cf82637b6f96cd5b8dc4374adbb394d8719f2b6f6fa"
+  },
+  "runner": "e01f93d0c7412e6f9ad7b86b57741ab5e717182131450956126f5961562c863a",
+  "params": {
+    "variant": "full",
+    "kind": "feedback",
+    "adapter": "models/feedback/stage4500.pt",
+    "base": "642a32b9a33655580570c0e4d7c3b0cb92452db32b8aab6c29eb28f712a12e04",
+    "dependencies": [
+      "scripts/policy_feedback.py",
+      "models/feedback/stage4500.pt"
+    ],
+    "steps": 4500,
+    "aux": true
+  },
+  "checkpoint": "642a32b9a33655580570c0e4d7c3b0cb92452db32b8aab6c29eb28f712a12e04"
+}
