@@ -1,5 +1,7 @@
 # GRScenes v1-test · Genie02 编织篮交互测试
 
+> [Genie02 编织篮导航代码与分类结果](g2_navigation/basket_navigation/README.md) · [疑似地面建模问题及诊断对照](g2_navigation/basket_navigation/README.md#疑似地面建模问题)。本次计分全部使用原版场景。
+
 用于联调场景加载、纯导航、篮子识别、抓取和搬运。所有可移动实例都使用同一种提手编织篮 `basket_woven`，每个场景有 O01、O02、O03 三个独立刚体。静态家具仍属于环境。跨场景可以共用一套抓取姿态，跟踪时仍需区分实例。
 
 | 项目 | 测试版 |

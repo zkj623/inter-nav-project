@@ -1,5 +1,8 @@
 # inter-nav-project
 
+> **Genie02 编织篮交互导航**　[策略与原版 benchmark 结果](research/benchmarks/interactive_nav_v02/g2_navigation/basket_navigation/README.md) · [100 项明细](research/benchmarks/interactive_nav_v02/g2_navigation/basket_navigation/basket_v1_test_results.csv) · [疑似地面建模问题](research/benchmarks/interactive_nav_v02/g2_navigation/basket_navigation/README.md#疑似地面建模问题)
+> 原版 GRScenes v1-test 上通过 58/100，其中交互导航 46/80、纯导航 12/20。交互采用 `ideal_torso` 仿真配置，地面对照实验未计分。
+
 > **GRScenes v1-test · Genie02 编织篮测试版**　[使用说明与联调示例](research/benchmarks/interactive_nav_v02/BASKET_V1_TEST.md) · [任务清单](research/benchmarks/interactive_nav_v02/basket_test/tasks.csv) · [离线地图，下载后打开](research/benchmarks/interactive_nav_v02/basket_test/index.html)。本分支使用单一篮子模型。下文保留早期版本文档。
 
 Go2 open-vocabulary semantic exploration on an unknown occupancy map. This
