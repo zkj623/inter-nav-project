@@ -1,14 +1,31 @@
 # inter-nav-project
 
-> **Genie02 抓取前对位与视觉闭环**　[本轮实验汇总与离线核验](research/rsi/g2_sim/interaction_study/README.md) · [GRPO](research/rsi/g2_sim/interaction_study/alignment/README.md) · [跨场景 ACT](research/rsi/g2_sim/interaction_study/vision/README.md) · [双腕及间距消融](research/rsi/g2_sim/interaction_study/wrist/README.md)
+本分支收录 Genie02 轮式双臂机器人在室内识别障碍、主动试探和继续导航的仿真研究。仓库也保留 Go2 语义探索、R1 Lite 交互策略与原始场景基准。
 
-> **Phase 2 · Genie02 上层任务规划**　[代码与快速核验](research/rsi/g2_sim/task_planning/README.md) · [实验结果及失败记录](research/rsi/g2_sim/task_planning/RESULTS.md) · [复现步骤](research/rsi/g2_sim/task_planning/REPRODUCE.md)
->
-> 本分支将多视角观测转换为局部物体实例，搜索移动对象、放置位置和离场路线，并检查双臂展开空间。七间房的 56 个交互任务中，50 个候选通过放置误差复核。物理执行单独统计，五次自定义搬篮中有一次在放宽躯干力矩后完成全流程。
+**[Genie02 整机闭环](research/rsi/g2_sim/closed_loop/README.md)** · [实验结果](research/rsi/g2_sim/closed_loop/RESULTS.md) · [复现指南](research/rsi/g2_sim/closed_loop/REPRODUCE.md) · [代码导读](research/rsi/g2_sim/closed_loop/ARCHITECTURE.md) · [数据说明](research/rsi/g2_sim/closed_loop/RECORDS.md)
 
-> **Phase 2 · Genie02 仿真**　[运行说明与实测记录](research/benchmarks/interactive_nav_v02/g2_navigation/phase2/README.md) · [S01 轨迹回放](research/benchmarks/interactive_nav_v02/g2_navigation/phase2/evidence/S01-results.html)。S01-T08 使用预设交互动作，完成到达停车，存在接触与碰撞。
+机器人先确认通路。路被篮子挡住时，它会抓住提把，试着移动一小段，再决定沿地面移开、提起搬走或松手停止。放手后重新观测并规划到原终点的路线。四个开发房间的原始摆位各完成一次在线整机仿真，**4/4 到达并通过附加接触复核**。实验使用已知地图、篮子模板和增强的仿真躯干，尚无实机验证。
 
-> **GRScenes v1-test · Genie02 编织篮测试版**　[使用说明与联调示例](research/benchmarks/interactive_nav_v02/BASKET_V1_TEST.md) · [任务清单](research/benchmarks/interactive_nav_v02/basket_test/tasks.csv) · [离线地图，下载后打开](research/benchmarks/interactive_nav_v02/basket_test/index.html)。本分支使用单一篮子模型。下文保留早期版本文档。
+从仓库根目录运行以下命令即可复核已发布的统计。只需 Python 3.10 以上，不会启动仿真器。
+
+```bash
+python3 -B -S -m research.rsi.g2_sim.closed_loop summary
+python3 -B -S -m research.rsi.g2_sim.closed_loop verify
+```
+
+## 按研究问题查找
+
+| 想了解什么 | 入口 |
+| --- | --- |
+| 整机如何在推、搬、绕行和停止之间选择 | [完整流程](research/rsi/g2_sim/closed_loop/README.md) · [逐阶段实测](research/rsi/g2_sim/closed_loop/records/stages.csv) |
+| 如何从多视角观测找出挡路的篮子、放置点与退路 | [上层任务规划](research/rsi/g2_sim/task_planning/README.md) · [规划结果与早期搬运](research/rsi/g2_sim/task_planning/RESULTS.md) · [复现](research/rsi/g2_sim/task_planning/REPRODUCE.md) |
+| 如何选择抓取站位、改善视觉泛化和横向偏差 | [固定底盘研究](research/rsi/g2_sim/interaction_study/README.md) · [GRPO 对位](research/rsi/g2_sim/interaction_study/alignment/README.md) · [跨场景 ACT](research/rsi/g2_sim/interaction_study/vision/README.md) · [双腕与间距](research/rsi/g2_sim/interaction_study/wrist/README.md) |
+| 如何查看早期模型、抓取与移动基线 | [Genie02 目录](research/rsi/g2_sim/README.md) · [预设动作仿真](research/benchmarks/interactive_nav_v02/g2_navigation/phase2/README.md) · [S01 轨迹](research/benchmarks/interactive_nav_v02/g2_navigation/phase2/evidence/S01-results.html) |
+| 如何查看场景和任务定义 | [GRScenes 编织篮测试版](research/benchmarks/interactive_nav_v02/BASKET_V1_TEST.md) · [任务清单](research/benchmarks/interactive_nav_v02/basket_test/tasks.csv) · [离线地图](research/benchmarks/interactive_nav_v02/basket_test/index.html) |
+
+HTML 轨迹和地图需在检出仓库后打开。下文保留 Go2、R1 Lite 与通用环境的原有说明。Genie02 的离线核验和仿真依赖见上方复现指南。
+
+## Go2 semantic exploration
 
 Go2 open-vocabulary semantic exploration on an unknown occupancy map. This
 repository is a self-contained slice of the InternUtopia / GRUtopia stack:
